@@ -2,6 +2,11 @@
 
 from datetime import datetime
 
+from app.services.failure_classification import (
+    FAILURE_QUEUE_UNAVAILABLE,
+    mark_transaction_failed,
+)
+
 
 def prepare_transaction_for_retry(transaction, *, queued_at: datetime) -> None:
     """Reset terminal processing metadata before publishing a new task."""
@@ -11,6 +16,8 @@ def prepare_transaction_for_retry(transaction, *, queued_at: datetime) -> None:
     transaction.queued_at = queued_at
     transaction.queue_recovery_attempts = 0
     transaction.failure_notified_at = None
+    transaction.failure_code = None
+    transaction.failure_retryable = None
 
 
 def mark_retry_queue_failure(
@@ -20,8 +27,10 @@ def mark_retry_queue_failure(
     error_type: str,
 ) -> None:
     """Restore a retry to failed when its Celery task could not be published."""
-    transaction.processing_status = "failed"
-    transaction.processing_error = (
-        f"Background queue unavailable: {error_type}"
+    mark_transaction_failed(
+        transaction,
+        code=FAILURE_QUEUE_UNAVAILABLE,
+        retryable=True,
+        error=f"Background queue unavailable: {error_type}",
+        failed_at=failed_at,
     )
-    transaction.processed_at = failed_at

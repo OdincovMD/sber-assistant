@@ -10,12 +10,16 @@ class TransactionFailureAlertTests(unittest.TestCase):
             transaction_id=42,
             created_at=datetime(2026, 11, 26, 17, 30, tzinfo=timezone.utc),
             error="Background processing failed: RuntimeError",
+            failure_code="worker_error",
+            retryable=True,
             recovery_attempts=2,
         )
 
         self.assertIn("ID: 42", message)
         self.assertIn("26.11.2026 20:30 МСК", message)
         self.assertIn("Автовосстановлений: 2", message)
+        self.assertIn("Код: worker_error", message)
+        self.assertIn("Пакетный retry: разрешён", message)
         self.assertIn("Background processing failed: RuntimeError", message)
         self.assertIn("POST /api/transactions/42/retry", message)
 
@@ -24,6 +28,8 @@ class TransactionFailureAlertTests(unittest.TestCase):
             transaction_id=7,
             created_at=datetime(2026, 11, 26, 20, 30),
             error="  Redis\n\n" + "x" * 700,
+            failure_code=None,
+            retryable=False,
             recovery_attempts=3,
         )
 
@@ -36,3 +42,5 @@ class TransactionFailureAlertTests(unittest.TestCase):
         self.assertTrue(reason.startswith("Redis x"))
         self.assertTrue(reason.endswith("…"))
         self.assertNotIn("\n\n", reason)
+        self.assertIn("Код: unknown_failure", message)
+        self.assertIn("Пакетный retry: только вручную", message)

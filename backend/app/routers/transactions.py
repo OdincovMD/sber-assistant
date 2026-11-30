@@ -44,6 +44,8 @@ def _to_response(transaction) -> TransactionStatusResponse:
         queue_recovery_attempts=transaction.queue_recovery_attempts,
         processed_at=transaction.processed_at,
         failure_notified_at=transaction.failure_notified_at,
+        failure_code=transaction.failure_code,
+        failure_retryable=transaction.failure_retryable,
         account_type=_enum_value(transaction.account_type),
         amount=(
             float(transaction.amount)
@@ -139,6 +141,7 @@ async def get_transaction_processing_summary(
 )
 async def retry_failed_transactions(
     limit: int = Query(20, ge=1, le=100),
+    include_non_retryable: bool = Query(False),
     db: AsyncSession = Depends(AsyncORM.get_db),
 ):
     """Повторно поставить ограниченную пачку failed-транзакций в очередь."""
@@ -147,6 +150,7 @@ async def retry_failed_transactions(
     transactions = await AsyncORM.claim_failed_transactions_for_retry(
         db,
         limit=limit,
+        retryable_only=not include_non_retryable,
     )
     if not transactions:
         return BulkTransactionRetryResponse(

@@ -281,6 +281,8 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             status["error"],
             "LLM response could not be parsed",
         )
+        self.assertEqual(status["failure_code"], "llm_parse_error")
+        self.assertFalse(status["failure_retryable"])
         self.assertIsNotNone(status["processed_at"])
         self.assertEqual(missing_response.status_code, 404)
 
@@ -304,6 +306,8 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             still_failed["error"],
             "Background queue unavailable: RuntimeError",
         )
+        self.assertEqual(still_failed["failure_code"], "queue_unavailable")
+        self.assertTrue(still_failed["failure_retryable"])
 
         with patch.object(process_sms_task, "delay") as retry_delay:
             with TestClient(app) as client:
@@ -327,6 +331,8 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(queued_status["status"], "queued")
         self.assertIsNone(queued_status["error"])
         self.assertIsNone(queued_status["processed_at"])
+        self.assertIsNone(queued_status["failure_code"])
+        self.assertIsNone(queued_status["failure_retryable"])
 
         recovered_parse = AsyncMock(
             return_value=(
@@ -397,6 +403,22 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         ]
         queue_failure_id = transaction_ids[1]
 
+        with patch.object(process_sms_task, "delay") as safe_default_delay:
+            with TestClient(app) as client:
+                safe_default = client.post(
+                    "/api/transactions/retry-failed",
+                    params={"limit": 2},
+                )
+                initial_summary = client.get(
+                    "/api/transactions/summary"
+                ).json()
+
+        self.assertEqual(safe_default.status_code, 202)
+        self.assertEqual(safe_default.json()["status"], "empty")
+        safe_default_delay.assert_not_called()
+        self.assertEqual(initial_summary["retryable_failed"], 0)
+        self.assertEqual(initial_summary["non_retryable_failed"], 3)
+
         def publish_with_one_failure(transaction_id):
             if transaction_id == queue_failure_id:
                 raise RuntimeError("Redis unavailable")
@@ -409,7 +431,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             with TestClient(app) as client:
                 first_response = client.post(
                     "/api/transactions/retry-failed",
-                    params={"limit": 2},
+                    params={"limit": 2, "include_non_retryable": True},
                 )
                 first_statuses = {
                     transaction_id: client.get(
@@ -441,6 +463,13 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             "Background queue unavailable: RuntimeError",
         )
         self.assertEqual(
+            first_statuses[queue_failure_id]["failure_code"],
+            "queue_unavailable",
+        )
+        self.assertTrue(
+            first_statuses[queue_failure_id]["failure_retryable"]
+        )
+        self.assertEqual(
             first_statuses[transaction_ids[2]]["status"],
             "failed",
         )
@@ -449,10 +478,14 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             with TestClient(app) as client:
                 second_response = client.post(
                     "/api/transactions/retry-failed",
-                    params={"limit": 100},
+                    params={
+                        "limit": 100,
+                        "include_non_retryable": True,
+                    },
                 )
                 empty_response = client.post(
-                    "/api/transactions/retry-failed"
+                    "/api/transactions/retry-failed",
+                    params={"include_non_retryable": True},
                 )
                 invalid_limit = client.post(
                     "/api/transactions/retry-failed",
@@ -516,6 +549,8 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             status["error"],
             "Background processing failed: RuntimeError",
         )
+        self.assertEqual(status["failure_code"], "worker_error")
+        self.assertTrue(status["failure_retryable"])
         self.assertIsNotNone(status["processed_at"])
 
     def test_failed_transaction_alert_retries_and_is_sent_once(self):
@@ -576,6 +611,8 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         alert_message = successful_vk.send_message.await_args.args[0]
         self.assertIn(f"ID: {transaction_id}", alert_message)
         self.assertIn("LLM response could not be parsed", alert_message)
+        self.assertIn("Код: llm_parse_error", alert_message)
+        self.assertIn("Пакетный retry: только вручную", alert_message)
         self.assertNotIn(sms_text, alert_message)
 
         with TestClient(app) as client:
@@ -674,9 +711,16 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             "Background task was lost after "
             f"{QUEUE_RECOVERY_MAX_ATTEMPTS} automatic recovery attempts",
         )
+        self.assertEqual(
+            exhausted["failure_code"],
+            "queue_recovery_exhausted",
+        )
+        self.assertTrue(exhausted["failure_retryable"])
         self.assertIsNotNone(exhausted["processed_at"])
         self.assertEqual(failed_summary["health"], "critical")
         self.assertEqual(failed_summary["failed"], 1)
+        self.assertEqual(failed_summary["retryable_failed"], 1)
+        self.assertEqual(failed_summary["non_retryable_failed"], 0)
         self.assertEqual(failed_summary["unnotified_failures"], 1)
 
     def test_payment_before_purchase_is_carried_forward(self):

@@ -16,6 +16,11 @@ from app.services.transaction_type import normalize_transaction_type
 from app.services.vk_client import VkBotClient
 from app.services.analyst_service import FinancialAnalyst
 from app.services.failure_alerts import build_transaction_failure_alert
+from app.services.failure_classification import (
+    FAILURE_LLM_PARSE,
+    FAILURE_WORKER,
+    mark_transaction_failed,
+)
 from app.services.processing_health import get_queue_stale_minutes
 
 logger = logging.getLogger(__name__)
@@ -388,11 +393,13 @@ def process_sms_task(transaction_id: int):
                         raw_llm_response=raw_response,
                         is_parsed=False,
                     )
-                    transaction.processing_status = "failed"
-                    transaction.processing_error = (
-                        "LLM response could not be parsed"
+                    mark_transaction_failed(
+                        transaction,
+                        code=FAILURE_LLM_PARSE,
+                        retryable=False,
+                        error="LLM response could not be parsed",
+                        failed_at=datetime.now(timezone.utc),
                     )
-                    transaction.processed_at = datetime.now(timezone.utc)
                     await session.commit()
                     logger.warning(f"Парсинг FAILED для транзакции {transaction_id} — не удалось извлечь данные из ответа LLM")
 
@@ -410,12 +417,16 @@ def process_sms_task(transaction_id: int):
                         )
                     )
                     if failed_transaction and not failed_transaction.is_parsed:
-                        failed_transaction.processing_status = "failed"
-                        failed_transaction.processing_error = (
-                            "Background processing failed: "
-                            f"{type(exc).__name__}"
+                        mark_transaction_failed(
+                            failed_transaction,
+                            code=FAILURE_WORKER,
+                            retryable=True,
+                            error=(
+                                "Background processing failed: "
+                                f"{type(exc).__name__}"
+                            ),
+                            failed_at=datetime.now(timezone.utc),
                         )
-                        failed_transaction.processed_at = datetime.now(timezone.utc)
                         await failure_session.commit()
             except Exception:
                 logger.exception(
@@ -516,6 +527,8 @@ def send_failed_transaction_alerts():
                         transaction_id=transaction.id,
                         created_at=transaction.created_at,
                         error=transaction.processing_error,
+                        failure_code=transaction.failure_code,
+                        retryable=transaction.failure_retryable,
                         recovery_attempts=transaction.queue_recovery_attempts,
                     )
                     try:

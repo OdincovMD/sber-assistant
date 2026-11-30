@@ -61,6 +61,12 @@ class Transaction(Base):
             "processing_status",
             "failure_notified_at",
         ),
+        Index(
+            "ix_transactions_failed_retry",
+            "processing_status",
+            "failure_retryable",
+            "processed_at",
+        ),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -119,6 +125,16 @@ class Transaction(Base):
         DateTime(timezone=True),
         nullable=True,
         comment="Время успешного уведомления об окончательной ошибке",
+    )
+    failure_code = Column(
+        String(50),
+        nullable=True,
+        comment="Стабильный машинный код ошибки обработки",
+    )
+    failure_retryable = Column(
+        Boolean,
+        nullable=True,
+        comment="Безопасно ли повторять ошибку пакетным retry",
     )
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())

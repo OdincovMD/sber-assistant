@@ -17,6 +17,8 @@ class TransactionRetryStateTests(unittest.TestCase):
             queued_at=None,
             queue_recovery_attempts=3,
             failure_notified_at=datetime.now(timezone.utc),
+            failure_code="worker_error",
+            failure_retryable=True,
         )
         queued_at = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 
@@ -28,12 +30,17 @@ class TransactionRetryStateTests(unittest.TestCase):
         self.assertEqual(transaction.queued_at, queued_at)
         self.assertEqual(transaction.queue_recovery_attempts, 0)
         self.assertIsNone(transaction.failure_notified_at)
+        self.assertIsNone(transaction.failure_code)
+        self.assertIsNone(transaction.failure_retryable)
 
     def test_queue_failure_restores_terminal_state(self):
         transaction = SimpleNamespace(
             processing_status="queued",
             processing_error=None,
             processed_at=None,
+            failure_code=None,
+            failure_retryable=None,
+            failure_notified_at=datetime.now(timezone.utc),
         )
         failed_at = datetime(2026, 11, 28, 12, 1, tzinfo=timezone.utc)
 
@@ -49,3 +56,6 @@ class TransactionRetryStateTests(unittest.TestCase):
             "Background queue unavailable: RuntimeError",
         )
         self.assertEqual(transaction.processed_at, failed_at)
+        self.assertEqual(transaction.failure_code, "queue_unavailable")
+        self.assertTrue(transaction.failure_retryable)
+        self.assertIsNone(transaction.failure_notified_at)

@@ -30,6 +30,10 @@ from app.services.billing_period_state import (
     BillingPeriodState,
     calculate_billing_period_state,
 )
+from app.services.failure_classification import (
+    FAILURE_QUEUE_RECOVERY_EXHAUSTED,
+    mark_transaction_failed,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -190,14 +194,19 @@ class AsyncORM:
         session: AsyncSession,
         *,
         limit: int,
+        retryable_only: bool,
     ) -> list[Transaction]:
         """Заблокировать ограниченную пачку failed-транзакций для retry."""
+        filters = [
+            Transaction.processing_status == "failed",
+            Transaction.is_parsed.is_not(True),
+        ]
+        if retryable_only:
+            filters.append(Transaction.failure_retryable.is_(True))
+
         result = await session.execute(
             select(Transaction)
-            .where(
-                Transaction.processing_status == "failed",
-                Transaction.is_parsed.is_not(True),
-            )
+            .where(*filters)
             .order_by(Transaction.processed_at, Transaction.id)
             .limit(limit)
             .with_for_update(skip_locked=True)
@@ -255,12 +264,16 @@ class AsyncORM:
 
         for transaction in transactions:
             if transaction.queue_recovery_attempts >= max_recovery_attempts:
-                transaction.processing_status = "failed"
-                transaction.processing_error = (
-                    "Background task was lost after "
-                    f"{max_recovery_attempts} automatic recovery attempts"
+                mark_transaction_failed(
+                    transaction,
+                    code=FAILURE_QUEUE_RECOVERY_EXHAUSTED,
+                    retryable=True,
+                    error=(
+                        "Background task was lost after "
+                        f"{max_recovery_attempts} automatic recovery attempts"
+                    ),
+                    failed_at=now,
                 )
-                transaction.processed_at = now
                 failed_ids.append(transaction.id)
                 continue
 
@@ -331,6 +344,12 @@ class AsyncORM:
                 .label("rejected"),
                 func.count(Transaction.id).filter(failed).label("failed"),
                 func.count(Transaction.id)
+                .filter(and_(failed, Transaction.failure_retryable.is_(True)))
+                .label("retryable_failed"),
+                func.count(Transaction.id)
+                .filter(and_(failed, Transaction.failure_retryable.is_not(True)))
+                .label("non_retryable_failed"),
+                func.count(Transaction.id)
                 .filter(and_(queued, Transaction.queued_at <= stale_before))
                 .label("stale_queued"),
                 func.count(Transaction.id)
@@ -348,6 +367,8 @@ class AsyncORM:
             "completed": row.completed,
             "rejected": row.rejected,
             "failed": row.failed,
+            "retryable_failed": row.retryable_failed,
+            "non_retryable_failed": row.non_retryable_failed,
             "stale_queued": row.stale_queued,
             "unnotified_failures": row.unnotified_failures,
             "oldest_queued_at": row.oldest_queued_at,
