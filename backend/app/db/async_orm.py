@@ -34,6 +34,7 @@ from app.services.failure_classification import (
     FAILURE_QUEUE_RECOVERY_EXHAUSTED,
     mark_transaction_failed,
 )
+from app.services.transaction_retry import prepare_transaction_for_retry
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +201,7 @@ class AsyncORM:
         filters = [
             Transaction.processing_status == "failed",
             Transaction.is_parsed.is_not(True),
+            Transaction.next_retry_at.is_(None),
         ]
         if retryable_only:
             filters.append(Transaction.failure_retryable.is_(True))
@@ -212,6 +214,40 @@ class AsyncORM:
             .with_for_update(skip_locked=True)
         )
         return list(result.scalars().all())
+
+    @classmethod
+    async def claim_due_automatic_retries(
+        cls,
+        session: AsyncSession,
+        *,
+        due_at: datetime,
+        limit: int,
+    ) -> list[int]:
+        """Move due retryable failures back to queued under row locks."""
+        result = await session.execute(
+            select(Transaction)
+            .where(
+                Transaction.processing_status == "failed",
+                Transaction.failure_retryable.is_(True),
+                Transaction.is_parsed.is_not(True),
+                Transaction.next_retry_at.is_not(None),
+                Transaction.next_retry_at <= due_at,
+            )
+            .order_by(Transaction.next_retry_at, Transaction.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        transactions = list(result.scalars().all())
+        for transaction in transactions:
+            prepare_transaction_for_retry(
+                transaction,
+                queued_at=due_at,
+                reset_automatic_attempts=False,
+            )
+            transaction.automatic_retry_attempts += 1
+
+        await session.flush()
+        return [transaction.id for transaction in transactions]
 
     @classmethod
     async def get_transactions_by_ids_for_update(
@@ -297,6 +333,7 @@ class AsyncORM:
             .where(
                 Transaction.processing_status == "failed",
                 Transaction.failure_notified_at.is_(None),
+                Transaction.next_retry_at.is_(None),
             )
             .order_by(Transaction.processed_at, Transaction.id)
             .limit(limit)
@@ -316,6 +353,7 @@ class AsyncORM:
                 Transaction.id == transaction_id,
                 Transaction.processing_status == "failed",
                 Transaction.failure_notified_at.is_(None),
+                Transaction.next_retry_at.is_(None),
             )
             .with_for_update(skip_locked=True)
         )
@@ -332,6 +370,7 @@ class AsyncORM:
         status = Transaction.processing_status
         queued = status == "queued"
         failed = status == "failed"
+        scheduled_retry = and_(failed, Transaction.next_retry_at.is_not(None))
         result = await session.execute(
             select(
                 func.count(Transaction.id).label("total"),
@@ -350,10 +389,19 @@ class AsyncORM:
                 .filter(and_(failed, Transaction.failure_retryable.is_not(True)))
                 .label("non_retryable_failed"),
                 func.count(Transaction.id)
+                .filter(scheduled_retry)
+                .label("scheduled_retries"),
+                func.count(Transaction.id)
                 .filter(and_(queued, Transaction.queued_at <= stale_before))
                 .label("stale_queued"),
                 func.count(Transaction.id)
-                .filter(and_(failed, Transaction.failure_notified_at.is_(None)))
+                .filter(
+                    and_(
+                        failed,
+                        Transaction.failure_notified_at.is_(None),
+                        Transaction.next_retry_at.is_(None),
+                    )
+                )
                 .label("unnotified_failures"),
                 func.min(Transaction.queued_at)
                 .filter(queued)
@@ -369,6 +417,7 @@ class AsyncORM:
             "failed": row.failed,
             "retryable_failed": row.retryable_failed,
             "non_retryable_failed": row.non_retryable_failed,
+            "scheduled_retries": row.scheduled_retries,
             "stale_queued": row.stale_queued,
             "unnotified_failures": row.unnotified_failures,
             "oldest_queued_at": row.oldest_queued_at,

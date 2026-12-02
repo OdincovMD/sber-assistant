@@ -16,12 +16,17 @@ from app.services.transaction_type import normalize_transaction_type
 from app.services.vk_client import VkBotClient
 from app.services.analyst_service import FinancialAnalyst
 from app.services.failure_alerts import build_transaction_failure_alert
+from app.services.automatic_retry import (
+    AUTOMATIC_RETRY_BATCH_SIZE,
+    schedule_next_automatic_retry,
+)
 from app.services.failure_classification import (
     FAILURE_LLM_PARSE,
     FAILURE_WORKER,
     mark_transaction_failed,
 )
 from app.services.processing_health import get_queue_stale_minutes
+from app.services.transaction_retry import mark_retry_queue_failure
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +88,10 @@ celery_app.conf.beat_schedule = {
     "recover-stale-transactions": {
         "task": "app.tasks.celery_worker.recover_stale_transactions",
         "schedule": crontab(minute="*/5"),
+    },
+    "retry-transient-failures": {
+        "task": "app.tasks.celery_worker.retry_transient_failures",
+        "schedule": crontab(minute="*"),
     },
     "notify-failed-transactions": {
         "task": "app.tasks.celery_worker.send_failed_transaction_alerts",
@@ -427,6 +436,10 @@ def process_sms_task(transaction_id: int):
                             ),
                             failed_at=datetime.now(timezone.utc),
                         )
+                        schedule_next_automatic_retry(
+                            failed_transaction,
+                            failed_at=failed_transaction.processed_at,
+                        )
                         await failure_session.commit()
             except Exception:
                 logger.exception(
@@ -434,6 +447,64 @@ def process_sms_task(transaction_id: int):
                     transaction_id,
                 )
             raise
+        finally:
+            await AsyncORM.close()
+
+    asyncio.run(_inner())
+
+
+@celery_app.task(name="app.tasks.celery_worker.retry_transient_failures")
+def retry_transient_failures():
+    """Publish due transient failures after bounded exponential backoff."""
+    async def _inner():
+        await AsyncORM.init()
+        try:
+            now = datetime.now(timezone.utc)
+            async with AsyncORM.get_session()() as session:
+                transaction_ids = await AsyncORM.claim_due_automatic_retries(
+                    session,
+                    due_at=now,
+                    limit=AUTOMATIC_RETRY_BATCH_SIZE,
+                )
+                # Persist queued state before publishing; watchdog covers a
+                # process crash between commit and the broker call.
+                await session.commit()
+
+            queued_count = 0
+            for transaction_id in transaction_ids:
+                try:
+                    process_sms_task.delay(transaction_id)
+                    queued_count += 1
+                except Exception as exc:
+                    logger.exception(
+                        "Could not publish automatic retry for transaction %s",
+                        transaction_id,
+                    )
+                    async with AsyncORM.get_session()() as failure_session:
+                        transaction = (
+                            await AsyncORM.get_transaction_by_id_for_update(
+                                failure_session,
+                                transaction_id,
+                            )
+                        )
+                        if (
+                            transaction
+                            and transaction.processing_status == "queued"
+                            and not transaction.is_parsed
+                        ):
+                            mark_retry_queue_failure(
+                                transaction,
+                                failed_at=datetime.now(timezone.utc),
+                                error_type=type(exc).__name__,
+                            )
+                            await failure_session.commit()
+
+            if transaction_ids:
+                logger.warning(
+                    "Automatic retries finished: selected=%s queued=%s",
+                    len(transaction_ids),
+                    queued_count,
+                )
         finally:
             await AsyncORM.close()
 
@@ -530,6 +601,9 @@ def send_failed_transaction_alerts():
                         failure_code=transaction.failure_code,
                         retryable=transaction.failure_retryable,
                         recovery_attempts=transaction.queue_recovery_attempts,
+                        automatic_retry_attempts=(
+                            transaction.automatic_retry_attempts
+                        ),
                     )
                     try:
                         await vk.send_message(message)

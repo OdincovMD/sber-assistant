@@ -19,6 +19,8 @@ class TransactionRetryStateTests(unittest.TestCase):
             failure_notified_at=datetime.now(timezone.utc),
             failure_code="worker_error",
             failure_retryable=True,
+            automatic_retry_attempts=2,
+            next_retry_at=datetime.now(timezone.utc),
         )
         queued_at = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 
@@ -32,6 +34,8 @@ class TransactionRetryStateTests(unittest.TestCase):
         self.assertIsNone(transaction.failure_notified_at)
         self.assertIsNone(transaction.failure_code)
         self.assertIsNone(transaction.failure_retryable)
+        self.assertEqual(transaction.automatic_retry_attempts, 0)
+        self.assertIsNone(transaction.next_retry_at)
 
     def test_queue_failure_restores_terminal_state(self):
         transaction = SimpleNamespace(
@@ -41,6 +45,8 @@ class TransactionRetryStateTests(unittest.TestCase):
             failure_code=None,
             failure_retryable=None,
             failure_notified_at=datetime.now(timezone.utc),
+            automatic_retry_attempts=0,
+            next_retry_at=None,
         )
         failed_at = datetime(2026, 11, 28, 12, 1, tzinfo=timezone.utc)
 
@@ -59,3 +65,4 @@ class TransactionRetryStateTests(unittest.TestCase):
         self.assertEqual(transaction.failure_code, "queue_unavailable")
         self.assertTrue(transaction.failure_retryable)
         self.assertIsNone(transaction.failure_notified_at)
+        self.assertIsNotNone(transaction.next_retry_at)

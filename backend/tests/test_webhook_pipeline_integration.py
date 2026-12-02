@@ -17,6 +17,7 @@ if RUN_INTEGRATION_TESTS:
         QUEUE_RECOVERY_MAX_ATTEMPTS,
         process_sms_task,
         recover_stale_transactions,
+        retry_transient_failures,
         send_failed_transaction_alerts,
         settings,
     )
@@ -84,6 +85,25 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 """,
                 transaction_id,
                 recovery_attempts,
+            )
+        finally:
+            await connection.close()
+
+    @staticmethod
+    async def _make_automatic_retry_due(transaction_id):
+        database_url = os.environ["DATABASE_URL"].replace(
+            "postgresql+asyncpg://",
+            "postgresql://",
+        )
+        connection = await asyncpg.connect(database_url)
+        try:
+            await connection.execute(
+                """
+                UPDATE transactions
+                SET next_retry_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+                WHERE id = $1
+                """,
+                transaction_id,
             )
         finally:
             await connection.close()
@@ -469,6 +489,9 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertTrue(
             first_statuses[queue_failure_id]["failure_retryable"]
         )
+        self.assertIsNotNone(
+            first_statuses[queue_failure_id]["next_retry_at"]
+        )
         self.assertEqual(
             first_statuses[transaction_ids[2]]["status"],
             "failed",
@@ -495,12 +518,12 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
 
         self.assertEqual(second_response.status_code, 202)
         self.assertEqual(second_response.json()["status"], "queued")
-        self.assertEqual(second_response.json()["selected_count"], 2)
+        self.assertEqual(second_response.json()["selected_count"], 1)
         self.assertEqual(
             set(second_response.json()["queued_ids"]),
-            {queue_failure_id, transaction_ids[2]},
+            {transaction_ids[2]},
         )
-        self.assertEqual(second_bulk_delay.call_count, 2)
+        self.assertEqual(second_bulk_delay.call_count, 1)
         self.assertEqual(
             empty_response.json(),
             {
@@ -513,8 +536,10 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             },
         )
         self.assertEqual(invalid_limit.status_code, 422)
-        self.assertEqual(summary["queued"], 3)
-        self.assertEqual(summary["failed"], 0)
+        self.assertEqual(summary["queued"], 2)
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["scheduled_retries"], 1)
+        self.assertEqual(summary["unnotified_failures"], 0)
         self.assertEqual(summary["health"], "degraded")
 
     def test_worker_exception_is_persisted_as_failed_status(self):
@@ -551,7 +576,59 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status["failure_code"], "worker_error")
         self.assertTrue(status["failure_retryable"])
+        self.assertEqual(status["automatic_retry_attempts"], 0)
+        self.assertIsNotNone(status["next_retry_at"])
         self.assertIsNotNone(status["processed_at"])
+
+    def test_due_transient_failure_is_automatically_requeued(self):
+        sms_text = "02.12.2026 15:00 Проверка автоматического retry"
+        with patch.object(process_sms_task, "delay"):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/sber-webhook",
+                    json={"sms_text": sms_text},
+                    headers={
+                        "Idempotency-Key": "integration-auto-retry-2026-12-02"
+                    },
+                )
+
+        transaction_id = response.json()["transaction_id"]
+        parse_sms = AsyncMock(side_effect=RuntimeError("Ollama unavailable"))
+        with patch.object(ollama_client, "parse_sms", new=parse_sms):
+            with self.assertRaises(RuntimeError):
+                process_sms_task.run(transaction_id)
+
+        pending_vk = MagicMock()
+        pending_vk.send_message = AsyncMock(return_value={"response": 1})
+        pending_vk.close = AsyncMock()
+        with (
+            patch.object(settings, "vk_bot_token", "integration-token"),
+            patch.object(settings, "vk_user_id", 123),
+            patch(
+                "app.tasks.celery_worker.VkBotClient",
+                return_value=pending_vk,
+            ),
+        ):
+            send_failed_transaction_alerts.run()
+        pending_vk.send_message.assert_not_awaited()
+
+        asyncio.run(self._make_automatic_retry_due(transaction_id))
+        with patch.object(process_sms_task, "delay") as retry_delay:
+            retry_transient_failures.run()
+
+        retry_delay.assert_called_once_with(transaction_id)
+        with TestClient(app) as client:
+            status = client.get(
+                f"/api/transactions/{transaction_id}"
+            ).json()
+            summary = client.get("/api/transactions/summary").json()
+
+        self.assertEqual(status["status"], "queued")
+        self.assertEqual(status["automatic_retry_attempts"], 1)
+        self.assertIsNone(status["next_retry_at"])
+        self.assertIsNone(status["failure_code"])
+        self.assertEqual(summary["scheduled_retries"], 0)
+        self.assertEqual(summary["unnotified_failures"], 0)
 
     def test_failed_transaction_alert_retries_and_is_sent_once(self):
         sms_text = "26.11.2026 PRIVATE SMS MUST NOT LEAK"

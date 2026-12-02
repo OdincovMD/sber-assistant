@@ -63,6 +63,8 @@ class TransactionStatusResponse(BaseModel):
     failure_notified_at: Optional[datetime] = None
     failure_code: Optional[str] = None
     failure_retryable: Optional[bool] = None
+    automatic_retry_attempts: int
+    next_retry_at: Optional[datetime] = None
     account_type: Optional[str] = None
     amount: Optional[float] = None
     transaction_type: Optional[str] = None
@@ -95,6 +97,7 @@ class TransactionProcessingSummaryResponse(BaseModel):
     failed: int
     retryable_failed: int
     non_retryable_failed: int
+    scheduled_retries: int
     stale_queued: int
     unnotified_failures: int
     oldest_queued_at: Optional[datetime] = None

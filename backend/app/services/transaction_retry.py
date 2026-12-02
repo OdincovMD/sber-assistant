@@ -2,13 +2,19 @@
 
 from datetime import datetime
 
+from app.services.automatic_retry import schedule_next_automatic_retry
 from app.services.failure_classification import (
     FAILURE_QUEUE_UNAVAILABLE,
     mark_transaction_failed,
 )
 
 
-def prepare_transaction_for_retry(transaction, *, queued_at: datetime) -> None:
+def prepare_transaction_for_retry(
+    transaction,
+    *,
+    queued_at: datetime,
+    reset_automatic_attempts: bool = True,
+) -> None:
     """Reset terminal processing metadata before publishing a new task."""
     transaction.processing_status = "queued"
     transaction.processing_error = None
@@ -18,6 +24,9 @@ def prepare_transaction_for_retry(transaction, *, queued_at: datetime) -> None:
     transaction.failure_notified_at = None
     transaction.failure_code = None
     transaction.failure_retryable = None
+    transaction.next_retry_at = None
+    if reset_automatic_attempts:
+        transaction.automatic_retry_attempts = 0
 
 
 def mark_retry_queue_failure(
@@ -34,3 +43,4 @@ def mark_retry_queue_failure(
         error=f"Background queue unavailable: {error_type}",
         failed_at=failed_at,
     )
+    schedule_next_automatic_retry(transaction, failed_at=failed_at)

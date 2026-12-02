@@ -67,6 +67,11 @@ class Transaction(Base):
             "failure_retryable",
             "processed_at",
         ),
+        Index(
+            "ix_transactions_automatic_retry",
+            "processing_status",
+            "next_retry_at",
+        ),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -135,6 +140,18 @@ class Transaction(Base):
         Boolean,
         nullable=True,
         comment="Безопасно ли повторять ошибку пакетным retry",
+    )
+    automatic_retry_attempts = Column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+        comment="Число выполненных автоматических повторных запусков",
+    )
+    next_retry_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="Время следующего автоматического повтора временной ошибки",
     )
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())

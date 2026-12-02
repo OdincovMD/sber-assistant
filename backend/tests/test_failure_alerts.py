@@ -13,11 +13,13 @@ class TransactionFailureAlertTests(unittest.TestCase):
             failure_code="worker_error",
             retryable=True,
             recovery_attempts=2,
+            automatic_retry_attempts=3,
         )
 
         self.assertIn("ID: 42", message)
         self.assertIn("26.11.2026 20:30 МСК", message)
         self.assertIn("Автовосстановлений: 2", message)
+        self.assertIn("Автоповторов обработки: 3", message)
         self.assertIn("Код: worker_error", message)
         self.assertIn("Пакетный retry: разрешён", message)
         self.assertIn("Background processing failed: RuntimeError", message)
@@ -31,6 +33,7 @@ class TransactionFailureAlertTests(unittest.TestCase):
             failure_code=None,
             retryable=False,
             recovery_attempts=3,
+            automatic_retry_attempts=0,
         )
 
         reason = next(

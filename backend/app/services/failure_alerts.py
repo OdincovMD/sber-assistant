@@ -16,6 +16,7 @@ def build_transaction_failure_alert(
     failure_code: str | None,
     retryable: bool | None,
     recovery_attempts: int,
+    automatic_retry_attempts: int,
 ) -> str:
     """Build a safe operator alert without including the original SMS."""
     received_at = created_at
@@ -33,6 +34,7 @@ def build_transaction_failure_alert(
             f"ID: {transaction_id}",
             f"Получена: {received_at:%d.%m.%Y %H:%M} МСК",
             f"Автовосстановлений: {recovery_attempts}",
+            f"Автоповторов обработки: {automatic_retry_attempts}",
             f"Код: {failure_code or 'unknown_failure'}",
             f"Пакетный retry: {'разрешён' if retryable else 'только вручную'}",
             f"Причина: {normalized_error}",

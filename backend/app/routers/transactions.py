@@ -46,6 +46,8 @@ def _to_response(transaction) -> TransactionStatusResponse:
         failure_notified_at=transaction.failure_notified_at,
         failure_code=transaction.failure_code,
         failure_retryable=transaction.failure_retryable,
+        automatic_retry_attempts=transaction.automatic_retry_attempts,
+        next_retry_at=transaction.next_retry_at,
         account_type=_enum_value(transaction.account_type),
         amount=(
             float(transaction.amount)

@@ -25,3 +25,4 @@ def mark_transaction_failed(
     transaction.failure_code = code
     transaction.failure_retryable = retryable
     transaction.failure_notified_at = None
+    transaction.next_retry_at = None

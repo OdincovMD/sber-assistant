@@ -9,7 +9,10 @@ class FailureClassificationTests(unittest.TestCase):
     def test_mark_failed_persists_machine_readable_retry_policy(self):
         notified_at = datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc)
         failed_at = datetime(2026, 11, 30, 9, 0, tzinfo=timezone.utc)
-        transaction = SimpleNamespace(failure_notified_at=notified_at)
+        transaction = SimpleNamespace(
+            failure_notified_at=notified_at,
+            next_retry_at=notified_at,
+        )
 
         mark_transaction_failed(
             transaction,
@@ -24,3 +27,4 @@ class FailureClassificationTests(unittest.TestCase):
         self.assertTrue(transaction.failure_retryable)
         self.assertEqual(transaction.processed_at, failed_at)
         self.assertIsNone(transaction.failure_notified_at)
+        self.assertIsNone(transaction.next_retry_at)
