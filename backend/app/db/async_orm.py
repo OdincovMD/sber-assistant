@@ -23,7 +23,8 @@ from sqlalchemy.ext.asyncio import (
 
 from app.config import get_settings
 from app.db.models import (
-    Transaction, WebhookEvent, TransactionType, AccountType, BillingPeriod, BudgetLimit,
+    Transaction, WebhookEvent, TransactionProcessingEvent, TransactionType,
+    AccountType, BillingPeriod, BudgetLimit,
     CreditPayment, UnallocatedCredit, InvestmentLot, InvestmentPrice, FundType,
 )
 from app.services.billing_period_state import (
@@ -35,6 +36,7 @@ from app.services.failure_classification import (
     mark_transaction_failed,
 )
 from app.services.transaction_retry import prepare_transaction_for_retry
+from app.services.processing_events import record_processing_event
 
 logger = logging.getLogger(__name__)
 
@@ -239,12 +241,27 @@ class AsyncORM:
         )
         transactions = list(result.scalars().all())
         for transaction in transactions:
+            previous_status = transaction.processing_status
             prepare_transaction_for_retry(
                 transaction,
                 queued_at=due_at,
                 reset_automatic_attempts=False,
             )
             transaction.automatic_retry_attempts += 1
+            record_processing_event(
+                session,
+                transaction_id=transaction.id,
+                event_type="retry_queued",
+                source="automatic_retry",
+                from_status=previous_status,
+                to_status="queued",
+                context={
+                    "automatic_retry_attempt": (
+                        transaction.automatic_retry_attempts
+                    ),
+                },
+                occurred_at=due_at,
+            )
 
         await session.flush()
         return [transaction.id for transaction in transactions]
@@ -310,11 +327,41 @@ class AsyncORM:
                     ),
                     failed_at=now,
                 )
+                record_processing_event(
+                    session,
+                    transaction_id=transaction.id,
+                    event_type="failed",
+                    source="watchdog",
+                    from_status="queued",
+                    to_status="failed",
+                    failure_code=transaction.failure_code,
+                    detail=transaction.processing_error,
+                    context={
+                        "queue_recovery_attempts": (
+                            transaction.queue_recovery_attempts
+                        ),
+                    },
+                    occurred_at=now,
+                )
                 failed_ids.append(transaction.id)
                 continue
 
             transaction.queue_recovery_attempts += 1
             transaction.queued_at = now
+            record_processing_event(
+                session,
+                transaction_id=transaction.id,
+                event_type="retry_queued",
+                source="watchdog",
+                from_status="queued",
+                to_status="queued",
+                context={
+                    "queue_recovery_attempt": (
+                        transaction.queue_recovery_attempts
+                    ),
+                },
+                occurred_at=now,
+            )
             requeue_ids.append(transaction.id)
 
         await session.flush()
@@ -468,6 +515,36 @@ class AsyncORM:
             select(Transaction)
             .where(*filters)
             .order_by(Transaction.created_at.desc(), Transaction.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(result.scalars().all()), total
+
+    @classmethod
+    async def get_transaction_processing_events(
+        cls,
+        session: AsyncSession,
+        *,
+        transaction_id: int,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[TransactionProcessingEvent], int]:
+        """Return an immutable processing timeline in chronological order."""
+        total_result = await session.execute(
+            select(func.count(TransactionProcessingEvent.id)).where(
+                TransactionProcessingEvent.transaction_id == transaction_id
+            )
+        )
+        total = total_result.scalar_one()
+        result = await session.execute(
+            select(TransactionProcessingEvent)
+            .where(
+                TransactionProcessingEvent.transaction_id == transaction_id
+            )
+            .order_by(
+                TransactionProcessingEvent.occurred_at,
+                TransactionProcessingEvent.id,
+            )
             .limit(limit)
             .offset(offset)
         )

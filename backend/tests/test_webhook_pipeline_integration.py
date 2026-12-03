@@ -56,6 +56,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                     unallocated_credits,
                     credit_payments,
                     webhook_events,
+                    transaction_processing_events,
                     transactions,
                     billing_periods,
                     daily_yields,
@@ -178,9 +179,18 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             status_response = client.get(
                 f"/api/transactions/{transaction_id}"
             )
+            events_response = client.get(
+                f"/api/transactions/{transaction_id}/events"
+            )
         self.assertEqual(status_response.status_code, 200)
         self.assertEqual(status_response.json()["status"], "completed")
         self.assertIsNotNone(status_response.json()["processed_at"])
+        self.assertEqual(events_response.status_code, 200)
+        self.assertEqual(
+            [item["event_type"] for item in events_response.json()["items"]],
+            ["received", "processing_started", "completed"],
+        )
+        self.assertNotIn(sms_text, events_response.text)
         return transaction_id
 
     def _deliver_and_fail(self, sms_text, idempotency_key):
@@ -293,6 +303,12 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 f"/api/transactions/{transaction_id}"
             )
             missing_response = client.get("/api/transactions/999999")
+            missing_events = client.get(
+                "/api/transactions/999999/events"
+            )
+            initial_events = client.get(
+                f"/api/transactions/{transaction_id}/events"
+            ).json()
 
         self.assertEqual(status_response.status_code, 200)
         status = status_response.json()
@@ -305,6 +321,11 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertFalse(status["failure_retryable"])
         self.assertIsNotNone(status["processed_at"])
         self.assertEqual(missing_response.status_code, 404)
+        self.assertEqual(missing_events.status_code, 404)
+        self.assertEqual(
+            [item["event_type"] for item in initial_events["items"]],
+            ["received", "processing_started", "failed"],
+        )
 
         with patch.object(
             process_sms_task,
@@ -370,10 +391,32 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             completed_retry = client.post(
                 f"/api/transactions/{transaction_id}/retry"
             )
+            final_events = client.get(
+                f"/api/transactions/{transaction_id}/events"
+            ).json()
 
         self.assertEqual(recovered["status"], "completed")
         self.assertEqual(recovered["merchant"], "RECOVERED SHOP")
         self.assertEqual(completed_retry.status_code, 409)
+        self.assertEqual(
+            [item["event_type"] for item in final_events["items"]],
+            [
+                "received",
+                "processing_started",
+                "failed",
+                "retry_queued",
+                "failed",
+                "retry_queued",
+                "processing_started",
+                "completed",
+            ],
+        )
+        self.assertEqual(final_events["items"][3]["source"], "manual_retry")
+        self.assertEqual(
+            final_events["items"][4]["failure_code"],
+            "queue_unavailable",
+        )
+        self.assertNotIn(sms_text, str(final_events))
 
     def test_financial_validation_exposes_rejected_status(self):
         sms_text = "19.11.2026 14:00 Покупка 200000 руб. LARGE SHOP"
@@ -622,6 +665,9 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 f"/api/transactions/{transaction_id}"
             ).json()
             summary = client.get("/api/transactions/summary").json()
+            events = client.get(
+                f"/api/transactions/{transaction_id}/events"
+            ).json()
 
         self.assertEqual(status["status"], "queued")
         self.assertEqual(status["automatic_retry_attempts"], 1)
@@ -629,6 +675,12 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertIsNone(status["failure_code"])
         self.assertEqual(summary["scheduled_retries"], 0)
         self.assertEqual(summary["unnotified_failures"], 0)
+        self.assertEqual(events["items"][-1]["event_type"], "retry_queued")
+        self.assertEqual(events["items"][-1]["source"], "automatic_retry")
+        self.assertEqual(
+            events["items"][-1]["context"]["automatic_retry_attempt"],
+            1,
+        )
 
     def test_failed_transaction_alert_retries_and_is_sent_once(self):
         sms_text = "26.11.2026 PRIVATE SMS MUST NOT LEAK"

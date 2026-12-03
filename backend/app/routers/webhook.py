@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import AsyncORM
 from app.schemas import SmsWebhookRequest, SmsWebhookResponse
 from app.services.idempotency import build_webhook_idempotency_key
+from app.services.processing_events import record_processing_event
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["webhook"])
@@ -40,6 +41,13 @@ async def receive_sms(
         transaction = await AsyncORM.create_transaction(db, sms_text=data.sms_text)
         event.transaction_id = transaction.id
         status = "queued"
+        record_processing_event(
+            db,
+            transaction_id=transaction.id,
+            event_type="received",
+            source="webhook",
+            to_status="queued",
+        )
     else:
         if event.transaction_id is None:
             raise HTTPException(
@@ -53,6 +61,14 @@ async def receive_sms(
                 detail="Webhook event points to a missing transaction",
             )
         status = "duplicate"
+        record_processing_event(
+            db,
+            transaction_id=transaction.id,
+            event_type="duplicate_received",
+            source="webhook",
+            from_status=transaction.processing_status,
+            to_status=transaction.processing_status,
+        )
 
     # Транзакция должна стать видимой worker-у до публикации задачи в Redis.
     await db.commit()
@@ -66,6 +82,16 @@ async def receive_sms(
             "Не удалось поставить webhook %s в очередь",
             event_key[:12],
         )
+        record_processing_event(
+            db,
+            transaction_id=transaction.id,
+            event_type="queue_publish_failed",
+            source="webhook",
+            from_status=transaction.processing_status,
+            to_status=transaction.processing_status,
+            detail=type(exc).__name__,
+        )
+        await db.commit()
         raise HTTPException(
             status_code=503,
             detail="Transaction saved, but background processing is unavailable",

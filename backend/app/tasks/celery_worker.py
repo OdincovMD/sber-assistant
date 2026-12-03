@@ -27,6 +27,7 @@ from app.services.failure_classification import (
 )
 from app.services.processing_health import get_queue_stale_minutes
 from app.services.transaction_retry import mark_retry_queue_failure
+from app.services.processing_events import record_processing_event
 
 logger = logging.getLogger(__name__)
 
@@ -238,9 +239,34 @@ def process_sms_task(transaction_id: int):
                     logger.info(
                         f"Transaction {transaction_id} already processed — skipping duplicate task"
                     )
+                    record_processing_event(
+                        session,
+                        transaction_id=transaction.id,
+                        event_type="duplicate_skipped",
+                        source="worker",
+                        from_status=transaction.processing_status,
+                        to_status=transaction.processing_status,
+                    )
+                    await session.commit()
                     return
 
                 logger.info(f"Processing SMS for transaction {transaction_id}")
+                record_processing_event(
+                    session,
+                    transaction_id=transaction.id,
+                    event_type="processing_started",
+                    source="worker",
+                    from_status=transaction.processing_status,
+                    to_status=transaction.processing_status,
+                    context={
+                        "automatic_retry_attempt": (
+                            transaction.automatic_retry_attempts
+                        ),
+                        "queue_recovery_attempt": (
+                            transaction.queue_recovery_attempts
+                        ),
+                    },
+                )
 
                 # 2. Parse via Ollama
                 parsed_result, raw_response = await ollama_client.parse_sms(transaction.sms_text)
@@ -323,6 +349,18 @@ def process_sms_task(transaction_id: int):
                         else None
                     )
                     transaction.processed_at = datetime.now(timezone.utc)
+                    record_processing_event(
+                        session,
+                        transaction_id=transaction.id,
+                        event_type=(
+                            "rejected" if processing_errors else "completed"
+                        ),
+                        source="worker",
+                        from_status="queued",
+                        to_status=transaction.processing_status,
+                        detail=transaction.processing_error,
+                        occurred_at=transaction.processed_at,
+                    )
 
                     # Сохраняем все изменения в БД до отправки уведомлений
                     await session.commit()
@@ -409,6 +447,17 @@ def process_sms_task(transaction_id: int):
                         error="LLM response could not be parsed",
                         failed_at=datetime.now(timezone.utc),
                     )
+                    record_processing_event(
+                        session,
+                        transaction_id=transaction.id,
+                        event_type="failed",
+                        source="worker",
+                        from_status="queued",
+                        to_status="failed",
+                        failure_code=transaction.failure_code,
+                        detail=transaction.processing_error,
+                        occurred_at=transaction.processed_at,
+                    )
                     await session.commit()
                     logger.warning(f"Парсинг FAILED для транзакции {transaction_id} — не удалось извлечь данные из ответа LLM")
 
@@ -439,6 +488,25 @@ def process_sms_task(transaction_id: int):
                         schedule_next_automatic_retry(
                             failed_transaction,
                             failed_at=failed_transaction.processed_at,
+                        )
+                        record_processing_event(
+                            failure_session,
+                            transaction_id=failed_transaction.id,
+                            event_type="failed",
+                            source="worker",
+                            from_status="queued",
+                            to_status="failed",
+                            failure_code=failed_transaction.failure_code,
+                            detail=failed_transaction.processing_error,
+                            context={
+                                "next_retry_at": (
+                                    failed_transaction.next_retry_at
+                                ),
+                                "automatic_retry_attempt": (
+                                    failed_transaction.automatic_retry_attempts
+                                ),
+                            },
+                            occurred_at=failed_transaction.processed_at,
                         )
                         await failure_session.commit()
             except Exception:
@@ -496,6 +564,23 @@ def retry_transient_failures():
                                 transaction,
                                 failed_at=datetime.now(timezone.utc),
                                 error_type=type(exc).__name__,
+                            )
+                            record_processing_event(
+                                failure_session,
+                                transaction_id=transaction.id,
+                                event_type="failed",
+                                source="automatic_retry",
+                                from_status="queued",
+                                to_status="failed",
+                                failure_code=transaction.failure_code,
+                                detail=transaction.processing_error,
+                                context={
+                                    "next_retry_at": transaction.next_retry_at,
+                                    "automatic_retry_attempt": (
+                                        transaction.automatic_retry_attempts
+                                    ),
+                                },
+                                occurred_at=transaction.processed_at,
                             )
                             await failure_session.commit()
 
@@ -616,6 +701,16 @@ def send_failed_transaction_alerts():
                         continue
 
                     transaction.failure_notified_at = datetime.now(timezone.utc)
+                    record_processing_event(
+                        session,
+                        transaction_id=transaction.id,
+                        event_type="failure_notified",
+                        source="notifier",
+                        from_status="failed",
+                        to_status="failed",
+                        failure_code=transaction.failure_code,
+                        occurred_at=transaction.failure_notified_at,
+                    )
                     await session.commit()
                     logger.warning(
                         "Failure alert sent for transaction %s",

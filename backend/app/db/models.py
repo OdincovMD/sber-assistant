@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import (
     Column, Integer, String, Numeric, DateTime, Date, Float,
-    Boolean, Enum, Text, ForeignKey, Index, UniqueConstraint, func,
+    Boolean, Enum, Text, ForeignKey, Index, JSON, UniqueConstraint, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, relationship
 
@@ -174,6 +174,39 @@ class WebhookEvent(Base):
         unique=True,
     )
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class TransactionProcessingEvent(Base):
+    """Append-only operational history for transaction processing."""
+    __tablename__ = "transaction_processing_events"
+    __table_args__ = (
+        Index(
+            "ix_transaction_processing_events_timeline",
+            "transaction_id",
+            "occurred_at",
+            "id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    transaction_id = Column(
+        Integer,
+        ForeignKey("transactions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event_type = Column(String(40), nullable=False)
+    source = Column(String(30), nullable=False)
+    from_status = Column(String(20), nullable=True)
+    to_status = Column(String(20), nullable=True)
+    failure_code = Column(String(50), nullable=True)
+    detail = Column(Text, nullable=True)
+    event_metadata = Column(
+        JSON,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::json"),
+    )
+    occurred_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class DailyYield(Base):

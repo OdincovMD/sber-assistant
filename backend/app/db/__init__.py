@@ -1,5 +1,6 @@
 from app.db.models import (
-    Base, Transaction, WebhookEvent, BillingPeriod, TransactionType, AccountType,
+    Base, Transaction, WebhookEvent, TransactionProcessingEvent, BillingPeriod,
+    TransactionType, AccountType,
     DailyYield, BudgetLimit, CreditPayment, UnallocatedCredit,
     FundType, InvestmentLot, InvestmentPrice,
 )
@@ -9,6 +10,7 @@ __all__ = [
     "Base",
     "Transaction",
     "WebhookEvent",
+    "TransactionProcessingEvent",
     "BillingPeriod",
     "TransactionType",
     "AccountType",

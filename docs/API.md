@@ -14,6 +14,7 @@
 | **GET** | `/health/db` | Проверка подключения к PostgreSQL |
 | **GET** | `/health/ollama` | Проверка доступности Ollama LLM |
 | **POST** | `/api/sber-webhook` | Принять СМС и запустить полный цикл обработки |
+| **GET** | `/api/transactions/{id}/events` | Хронология обработки и повторных запусков |
 | **GET** | `/api/finance/summary` | Полная финансовая сводка |
 | **GET** | `/api/finance/limit` | Доступный кредитный лимит |
 | **GET** | `/api/finance/bonus` | Прогресс целевых трат |

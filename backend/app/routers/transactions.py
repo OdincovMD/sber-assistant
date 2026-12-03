@@ -13,6 +13,8 @@ from app.schemas import (
     AccountType,
     BulkTransactionRetryResponse,
     TransactionHistoryResponse,
+    TransactionProcessingEventHistoryResponse,
+    TransactionProcessingEventResponse,
     TransactionProcessingSummaryResponse,
     TransactionRetryResponse,
     TransactionStatusResponse,
@@ -25,6 +27,7 @@ from app.services.transaction_retry import (
     mark_retry_queue_failure,
     prepare_transaction_for_retry,
 )
+from app.services.processing_events import record_processing_event
 
 
 logger = logging.getLogger(__name__)
@@ -62,6 +65,21 @@ def _to_response(transaction) -> TransactionStatusResponse:
         billing_period_id=transaction.billing_period_id,
         grace_deadline=transaction.grace_deadline,
         error=transaction.processing_error,
+    )
+
+
+def _event_to_response(event) -> TransactionProcessingEventResponse:
+    return TransactionProcessingEventResponse(
+        id=event.id,
+        transaction_id=event.transaction_id,
+        event_type=event.event_type,
+        source=event.source,
+        from_status=event.from_status,
+        to_status=event.to_status,
+        failure_code=event.failure_code,
+        detail=event.detail,
+        context=event.event_metadata or {},
+        occurred_at=event.occurred_at,
     )
 
 
@@ -167,7 +185,18 @@ async def retry_failed_transactions(
     queued_at = datetime.now(timezone.utc)
     transaction_ids = [transaction.id for transaction in transactions]
     for transaction in transactions:
+        previous_status = transaction.processing_status
         prepare_transaction_for_retry(transaction, queued_at=queued_at)
+        record_processing_event(
+            db,
+            transaction_id=transaction.id,
+            event_type="retry_queued",
+            source="bulk_retry",
+            from_status=previous_status,
+            to_status="queued",
+            context={"include_non_retryable": include_non_retryable},
+            occurred_at=queued_at,
+        )
 
     # Watchdog восстановит строки, если процесс завершится между commit и delay.
     await db.commit()
@@ -202,6 +231,18 @@ async def retry_failed_transactions(
                 failed_at=failed_at,
                 error_type=failed[transaction.id],
             )
+            record_processing_event(
+                db,
+                transaction_id=transaction.id,
+                event_type="failed",
+                source="bulk_retry",
+                from_status="queued",
+                to_status="failed",
+                failure_code=transaction.failure_code,
+                detail=transaction.processing_error,
+                context={"next_retry_at": transaction.next_retry_at},
+                occurred_at=failed_at,
+            )
         await db.commit()
 
     return BulkTransactionRetryResponse(
@@ -230,6 +271,35 @@ async def get_transaction_status(
     return _to_response(transaction)
 
 
+@router.get(
+    "/transactions/{transaction_id}/events",
+    response_model=TransactionProcessingEventHistoryResponse,
+)
+async def get_transaction_processing_events(
+    transaction_id: int,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Вернуть хронологию обработки транзакции без исходного текста СМС."""
+    transaction = await AsyncORM.get_transaction_by_id(db, transaction_id)
+    if transaction is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    events, total = await AsyncORM.get_transaction_processing_events(
+        db,
+        transaction_id=transaction_id,
+        limit=limit,
+        offset=offset,
+    )
+    return TransactionProcessingEventHistoryResponse(
+        items=[_event_to_response(event) for event in events],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.post(
     "/transactions/{transaction_id}/retry",
     response_model=TransactionRetryResponse,
@@ -254,9 +324,20 @@ async def retry_failed_transaction(
             detail="Only failed transactions can be retried",
         )
 
+    previous_status = transaction.processing_status
+    queued_at = datetime.now(timezone.utc)
     prepare_transaction_for_retry(
         transaction,
-        queued_at=datetime.now(timezone.utc),
+        queued_at=queued_at,
+    )
+    record_processing_event(
+        db,
+        transaction_id=transaction.id,
+        event_type="retry_queued",
+        source="manual_retry",
+        from_status=previous_status,
+        to_status="queued",
+        occurred_at=queued_at,
     )
 
     # Worker должен увидеть статус queued до публикации задачи в Redis.
@@ -273,6 +354,18 @@ async def retry_failed_transaction(
             transaction,
             failed_at=datetime.now(timezone.utc),
             error_type=type(exc).__name__,
+        )
+        record_processing_event(
+            db,
+            transaction_id=transaction.id,
+            event_type="failed",
+            source="manual_retry",
+            from_status="queued",
+            to_status="failed",
+            failure_code=transaction.failure_code,
+            detail=transaction.processing_error,
+            context={"next_retry_at": transaction.next_retry_at},
+            occurred_at=transaction.processed_at,
         )
         await db.commit()
         raise HTTPException(

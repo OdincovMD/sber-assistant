@@ -85,6 +85,28 @@ class TransactionHistoryResponse(BaseModel):
     offset: int
 
 
+class TransactionProcessingEventResponse(BaseModel):
+    """One immutable event in a transaction processing timeline."""
+    id: int
+    transaction_id: int
+    event_type: str
+    source: str
+    from_status: Optional[str] = None
+    to_status: Optional[str] = None
+    failure_code: Optional[str] = None
+    detail: Optional[str] = None
+    context: dict
+    occurred_at: datetime
+
+
+class TransactionProcessingEventHistoryResponse(BaseModel):
+    """Paginated transaction processing timeline."""
+    items: list[TransactionProcessingEventResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 class TransactionProcessingSummaryResponse(BaseModel):
     """Оперативная сводка состояния фоновой обработки транзакций."""
     health: Literal["ok", "degraded", "critical"]
