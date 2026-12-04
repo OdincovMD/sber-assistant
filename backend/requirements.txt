@@ -1,4 +1,6 @@
 fastapi
+# FastAPI 0.165.1 is not yet compatible with the get_logger signature in 1.46.
+opentelemetry-api==1.45.3
 uvicorn
 pydantic
 pydantic-settings
