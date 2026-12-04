@@ -15,6 +15,7 @@ from app.schemas import (
     TransactionHistoryResponse,
     TransactionProcessingEventHistoryResponse,
     TransactionProcessingEventResponse,
+    TransactionProcessingMetricsResponse,
     TransactionProcessingSummaryResponse,
     TransactionRetryResponse,
     TransactionStatusResponse,
@@ -151,6 +152,30 @@ async def get_transaction_processing_summary(
         generated_at=generated_at,
         stale_after_minutes=stale_after_minutes,
         **summary,
+    )
+
+
+@router.get(
+    "/transactions/metrics",
+    response_model=TransactionProcessingMetricsResponse,
+)
+async def get_transaction_processing_metrics(
+    window_hours: int = Query(24, ge=1, le=720),
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Вернуть операционные метрики обработки за выбранное окно."""
+    generated_at = datetime.now(timezone.utc)
+    window_started_at = generated_at - timedelta(hours=window_hours)
+    metrics = await AsyncORM.get_transaction_processing_metrics(
+        db,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+    )
+    return TransactionProcessingMetricsResponse(
+        generated_at=generated_at,
+        window_started_at=window_started_at,
+        window_hours=window_hours,
+        **metrics,
     )
 
 

@@ -13,7 +13,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import and_, select, func
+from sqlalchemy import and_, exists, or_, select, func
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import (
     create_async_engine,
     async_sessionmaker,
@@ -37,6 +38,7 @@ from app.services.failure_classification import (
 )
 from app.services.transaction_retry import prepare_transaction_for_retry
 from app.services.processing_events import record_processing_event
+from app.services.processing_metrics import optional_round, percentage
 
 logger = logging.getLogger(__name__)
 
@@ -549,6 +551,248 @@ class AsyncORM:
             .offset(offset)
         )
         return list(result.scalars().all()), total
+
+    @classmethod
+    async def get_transaction_processing_metrics(
+        cls,
+        session: AsyncSession,
+        *,
+        window_started_at: datetime,
+        generated_at: datetime,
+    ) -> dict:
+        """Aggregate outcomes, retries, recoveries, and latency for a window."""
+        processed_in_window = and_(
+            Transaction.processed_at >= window_started_at,
+            Transaction.processed_at <= generated_at,
+        )
+        status = Transaction.processing_status
+        outcome_result = await session.execute(
+            select(
+                func.count(Transaction.id)
+                .filter(
+                    and_(
+                        processed_in_window,
+                        status.in_(["completed", "rejected", "failed"]),
+                    )
+                )
+                .label("processed"),
+                func.count(Transaction.id)
+                .filter(and_(processed_in_window, status == "completed"))
+                .label("completed"),
+                func.count(Transaction.id)
+                .filter(and_(processed_in_window, status == "rejected"))
+                .label("rejected"),
+                func.count(Transaction.id)
+                .filter(
+                    and_(
+                        processed_in_window,
+                        status == "failed",
+                        Transaction.next_retry_at.is_(None),
+                    )
+                )
+                .label("terminal_failed"),
+                func.count(Transaction.id)
+                .filter(
+                    and_(
+                        processed_in_window,
+                        status == "failed",
+                        Transaction.next_retry_at.is_not(None),
+                    )
+                )
+                .label("pending_retry"),
+            )
+        )
+        outcomes = outcome_result.one()
+
+        event = TransactionProcessingEvent
+        event_in_window = and_(
+            event.occurred_at >= window_started_at,
+            event.occurred_at <= generated_at,
+        )
+        retry_event = event.event_type == "retry_queued"
+        automatic_retry = and_(retry_event, event.source == "automatic_retry")
+        event_result = await session.execute(
+            select(
+                func.count(event.id)
+                .filter(and_(event_in_window, event.event_type == "received"))
+                .label("received"),
+                func.count(event.id)
+                .filter(
+                    and_(
+                        event_in_window,
+                        event.event_type == "duplicate_received",
+                    )
+                )
+                .label("duplicates"),
+                func.count(event.id)
+                .filter(and_(event_in_window, event.event_type == "failed"))
+                .label("failures"),
+                func.count(event.id)
+                .filter(
+                    and_(
+                        event_in_window,
+                        or_(
+                            event.event_type == "queue_publish_failed",
+                            and_(
+                                event.event_type == "failed",
+                                event.failure_code == "queue_unavailable",
+                            ),
+                        ),
+                    )
+                )
+                .label("queue_publish_failures"),
+                func.count(event.id)
+                .filter(and_(event_in_window, retry_event))
+                .label("retries"),
+                func.count(event.id)
+                .filter(and_(event_in_window, automatic_retry))
+                .label("automatic_retries"),
+                func.count(func.distinct(event.transaction_id))
+                .filter(and_(event_in_window, automatic_retry))
+                .label("automatic_retry_transactions"),
+                func.count(event.id)
+                .filter(
+                    and_(
+                        event_in_window,
+                        retry_event,
+                        event.source == "manual_retry",
+                    )
+                )
+                .label("manual_retries"),
+                func.count(event.id)
+                .filter(
+                    and_(
+                        event_in_window,
+                        retry_event,
+                        event.source == "bulk_retry",
+                    )
+                )
+                .label("bulk_retries"),
+                func.count(event.id)
+                .filter(
+                    and_(
+                        event_in_window,
+                        retry_event,
+                        event.source == "watchdog",
+                    )
+                )
+                .label("watchdog_retries"),
+            )
+        )
+        events = event_result.one()
+
+        completed_event = aliased(TransactionProcessingEvent)
+        prior_failure = aliased(TransactionProcessingEvent)
+        prior_automatic_retry = aliased(TransactionProcessingEvent)
+        completed_in_window = and_(
+            completed_event.event_type == "completed",
+            completed_event.occurred_at >= window_started_at,
+            completed_event.occurred_at <= generated_at,
+        )
+        recovery_result = await session.execute(
+            select(
+                func.count(func.distinct(completed_event.transaction_id))
+                .filter(
+                    exists(
+                        select(1).where(
+                            prior_failure.transaction_id
+                            == completed_event.transaction_id,
+                            prior_failure.event_type == "failed",
+                            prior_failure.occurred_at
+                            < completed_event.occurred_at,
+                        )
+                    )
+                )
+                .label("recovered"),
+                func.count(func.distinct(completed_event.transaction_id))
+                .filter(
+                    exists(
+                        select(1).where(
+                            prior_automatic_retry.transaction_id
+                            == completed_event.transaction_id,
+                            prior_automatic_retry.event_type == "retry_queued",
+                            prior_automatic_retry.source == "automatic_retry",
+                            prior_automatic_retry.occurred_at
+                            >= window_started_at,
+                            prior_automatic_retry.occurred_at
+                            < completed_event.occurred_at,
+                        )
+                    )
+                )
+                .label("automatic_retry_successes"),
+            ).where(completed_in_window)
+        )
+        recoveries = recovery_result.one()
+
+        lifecycle = (
+            select(
+                event.transaction_id.label("transaction_id"),
+                func.min(event.occurred_at)
+                .filter(event.event_type == "received")
+                .label("received_at"),
+                func.max(event.occurred_at)
+                .filter(event.event_type.in_(["completed", "rejected"]))
+                .label("finished_at"),
+            )
+            .group_by(event.transaction_id)
+            .subquery()
+        )
+        duration_seconds = func.extract(
+            "epoch",
+            lifecycle.c.finished_at - lifecycle.c.received_at,
+        )
+        latency_result = await session.execute(
+            select(
+                func.avg(duration_seconds).label("average_seconds"),
+                func.percentile_cont(0.95)
+                .within_group(duration_seconds)
+                .label("p95_seconds"),
+            ).where(
+                lifecycle.c.received_at.is_not(None),
+                lifecycle.c.finished_at >= window_started_at,
+                lifecycle.c.finished_at <= generated_at,
+            )
+        )
+        latency = latency_result.one()
+
+        finalized = (
+            outcomes.completed + outcomes.rejected + outcomes.terminal_failed
+        )
+        return {
+            "received_transactions": events.received,
+            "duplicate_deliveries": events.duplicates,
+            "processed_transactions": outcomes.processed,
+            "completed_transactions": outcomes.completed,
+            "rejected_transactions": outcomes.rejected,
+            "terminal_failed_transactions": outcomes.terminal_failed,
+            "pending_retry_transactions": outcomes.pending_retry,
+            "failure_events": events.failures,
+            "queue_publish_failures": events.queue_publish_failures,
+            "retry_events": events.retries,
+            "automatic_retry_events": events.automatic_retries,
+            "manual_retry_events": events.manual_retries,
+            "bulk_retry_events": events.bulk_retries,
+            "watchdog_retry_events": events.watchdog_retries,
+            "recovered_transactions": recoveries.recovered,
+            "automatic_retry_transactions": (
+                events.automatic_retry_transactions
+            ),
+            "automatic_retry_successes": (
+                recoveries.automatic_retry_successes
+            ),
+            "completion_rate_percent": percentage(
+                outcomes.completed,
+                finalized,
+            ),
+            "automatic_retry_success_rate_percent": percentage(
+                recoveries.automatic_retry_successes,
+                events.automatic_retry_transactions,
+            ),
+            "average_processing_seconds": optional_round(
+                latency.average_seconds
+            ),
+            "p95_processing_seconds": optional_round(latency.p95_seconds),
+        }
 
     @classmethod
     async def get_or_create_webhook_event(

@@ -72,6 +72,12 @@ class Transaction(Base):
             "processing_status",
             "next_retry_at",
         ),
+        Index(
+            "ix_transactions_processing_metrics",
+            "processed_at",
+            "processing_status",
+            "next_retry_at",
+        ),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -185,6 +191,12 @@ class TransactionProcessingEvent(Base):
             "transaction_id",
             "occurred_at",
             "id",
+        ),
+        Index(
+            "ix_transaction_processing_events_metrics",
+            "occurred_at",
+            "event_type",
+            "source",
         ),
     )
 

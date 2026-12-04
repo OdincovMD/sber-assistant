@@ -125,6 +125,34 @@ class TransactionProcessingSummaryResponse(BaseModel):
     oldest_queued_at: Optional[datetime] = None
 
 
+class TransactionProcessingMetricsResponse(BaseModel):
+    """Operational processing metrics for a bounded time window."""
+    generated_at: datetime
+    window_started_at: datetime
+    window_hours: int
+    received_transactions: int
+    duplicate_deliveries: int
+    processed_transactions: int
+    completed_transactions: int
+    rejected_transactions: int
+    terminal_failed_transactions: int
+    pending_retry_transactions: int
+    failure_events: int
+    queue_publish_failures: int
+    retry_events: int
+    automatic_retry_events: int
+    manual_retry_events: int
+    bulk_retry_events: int
+    watchdog_retry_events: int
+    recovered_transactions: int
+    automatic_retry_transactions: int
+    automatic_retry_successes: int
+    completion_rate_percent: float
+    automatic_retry_success_rate_percent: float
+    average_processing_seconds: Optional[float] = None
+    p95_processing_seconds: Optional[float] = None
+
+
 class TransactionRetryResponse(BaseModel):
     """Результат повторной постановки транзакции в очередь."""
     status: Literal["queued"] = "queued"

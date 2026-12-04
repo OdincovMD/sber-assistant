@@ -15,6 +15,7 @@
 | **GET** | `/health/ollama` | Проверка доступности Ollama LLM |
 | **POST** | `/api/sber-webhook` | Принять СМС и запустить полный цикл обработки |
 | **GET** | `/api/transactions/{id}/events` | Хронология обработки и повторных запусков |
+| **GET** | `/api/transactions/metrics` | Операционные метрики обработки за окно времени |
 | **GET** | `/api/finance/summary` | Полная финансовая сводка |
 | **GET** | `/api/finance/limit` | Доступный кредитный лимит |
 | **GET** | `/api/finance/bonus` | Прогресс целевых трат |

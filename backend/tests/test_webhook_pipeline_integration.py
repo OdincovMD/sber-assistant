@@ -394,6 +394,11 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             final_events = client.get(
                 f"/api/transactions/{transaction_id}/events"
             ).json()
+            metrics_response = client.get("/api/transactions/metrics")
+            invalid_metrics = client.get(
+                "/api/transactions/metrics",
+                params={"window_hours": 0},
+            )
 
         self.assertEqual(recovered["status"], "completed")
         self.assertEqual(recovered["merchant"], "RECOVERED SHOP")
@@ -417,6 +422,22 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             "queue_unavailable",
         )
         self.assertNotIn(sms_text, str(final_events))
+        self.assertEqual(metrics_response.status_code, 200)
+        metrics = metrics_response.json()
+        self.assertEqual(metrics["window_hours"], 24)
+        self.assertEqual(metrics["received_transactions"], 1)
+        self.assertEqual(metrics["processed_transactions"], 1)
+        self.assertEqual(metrics["completed_transactions"], 1)
+        self.assertEqual(metrics["terminal_failed_transactions"], 0)
+        self.assertEqual(metrics["failure_events"], 2)
+        self.assertEqual(metrics["queue_publish_failures"], 1)
+        self.assertEqual(metrics["retry_events"], 2)
+        self.assertEqual(metrics["manual_retry_events"], 2)
+        self.assertEqual(metrics["recovered_transactions"], 1)
+        self.assertEqual(metrics["completion_rate_percent"], 100.0)
+        self.assertIsNotNone(metrics["average_processing_seconds"])
+        self.assertIsNotNone(metrics["p95_processing_seconds"])
+        self.assertEqual(invalid_metrics.status_code, 422)
 
     def test_financial_validation_exposes_rejected_status(self):
         sms_text = "19.11.2026 14:00 Покупка 200000 руб. LARGE SHOP"
