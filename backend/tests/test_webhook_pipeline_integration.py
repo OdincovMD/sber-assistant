@@ -395,9 +395,14 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 f"/api/transactions/{transaction_id}/events"
             ).json()
             metrics_response = client.get("/api/transactions/metrics")
+            slo_response = client.get("/api/transactions/slo")
             invalid_metrics = client.get(
                 "/api/transactions/metrics",
                 params={"window_hours": 0},
+            )
+            invalid_slo = client.get(
+                "/api/transactions/slo",
+                params={"window_hours": 721},
             )
 
         self.assertEqual(recovered["status"], "completed")
@@ -437,7 +442,17 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(metrics["completion_rate_percent"], 100.0)
         self.assertIsNotNone(metrics["average_processing_seconds"])
         self.assertIsNotNone(metrics["p95_processing_seconds"])
+        self.assertEqual(slo_response.status_code, 200)
+        slo = slo_response.json()
+        self.assertEqual(slo["status"], "critical")
+        self.assertEqual(slo["sample_size"], 1)
+        self.assertEqual(slo["metrics"]["queue_publish_failures"], 1)
+        self.assertIn(
+            "queue_publish_failures",
+            {item["metric"] for item in slo["violations"]},
+        )
         self.assertEqual(invalid_metrics.status_code, 422)
+        self.assertEqual(invalid_slo.status_code, 422)
 
     def test_financial_validation_exposes_rejected_status(self):
         sms_text = "19.11.2026 14:00 Покупка 200000 руб. LARGE SHOP"

@@ -186,6 +186,15 @@ docker compose exec redis redis-cli LLEN celery
 
 ---
 
+## Контроль SLO обработки
+
+Пороговые значения и период повторного уведомления задаются переменными
+`PROCESSING_SLO_*`. Полный перечень, значения по умолчанию и правила
+классификации приведены в [PROCESSING_SLO.md](PROCESSING_SLO.md).
+После изменения порогов перезапустите backend, worker и beat.
+
+---
+
 ## Backend (FastAPI)
 
 Группа переменных для конфигурации FastAPI приложения.

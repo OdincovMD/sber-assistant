@@ -153,6 +153,40 @@ class TransactionProcessingMetricsResponse(BaseModel):
     p95_processing_seconds: Optional[float] = None
 
 
+class ProcessingSLOThresholdsResponse(BaseModel):
+    """Thresholds used for one processing SLO evaluation."""
+    window_hours: int
+    minimum_finalized_transactions: int
+    minimum_completion_rate_percent: float
+    maximum_terminal_failures: int
+    maximum_queue_publish_failures: int
+    maximum_failure_events: int
+    maximum_p95_processing_seconds: float
+    alert_cooldown_minutes: int
+
+
+class ProcessingSLOViolationResponse(BaseModel):
+    """One breached processing SLO threshold."""
+    metric: str
+    severity: Literal["degraded", "critical"]
+    observed: float
+    threshold: float
+    comparison: Literal["maximum", "minimum"]
+
+
+class TransactionProcessingSLOResponse(BaseModel):
+    """Evaluated processing SLO with the underlying metrics."""
+    status: Literal["healthy", "degraded", "critical"]
+    generated_at: datetime
+    window_started_at: datetime
+    window_hours: int
+    sample_size: int
+    sample_qualified: bool
+    thresholds: ProcessingSLOThresholdsResponse
+    violations: list[ProcessingSLOViolationResponse]
+    metrics: TransactionProcessingMetricsResponse
+
+
 class TransactionRetryResponse(BaseModel):
     """Результат повторной постановки транзакции в очередь."""
     status: Literal["queued"] = "queued"

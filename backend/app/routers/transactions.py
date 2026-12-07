@@ -16,6 +16,7 @@ from app.schemas import (
     TransactionProcessingEventHistoryResponse,
     TransactionProcessingEventResponse,
     TransactionProcessingMetricsResponse,
+    TransactionProcessingSLOResponse,
     TransactionProcessingSummaryResponse,
     TransactionRetryResponse,
     TransactionStatusResponse,
@@ -29,6 +30,10 @@ from app.services.transaction_retry import (
     prepare_transaction_for_retry,
 )
 from app.services.processing_events import record_processing_event
+from app.services.processing_slo import (
+    evaluate_processing_slo,
+    get_processing_slo_thresholds,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -176,6 +181,44 @@ async def get_transaction_processing_metrics(
         window_started_at=window_started_at,
         window_hours=window_hours,
         **metrics,
+    )
+
+
+@router.get(
+    "/transactions/slo",
+    response_model=TransactionProcessingSLOResponse,
+)
+async def get_transaction_processing_slo(
+    window_hours: Optional[int] = Query(None, ge=1, le=720),
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Оценить операционные метрики относительно настраиваемых SLO."""
+    thresholds = get_processing_slo_thresholds()
+    evaluated_window = window_hours or thresholds.window_hours
+    generated_at = datetime.now(timezone.utc)
+    window_started_at = generated_at - timedelta(hours=evaluated_window)
+    metrics = await AsyncORM.get_transaction_processing_metrics(
+        db,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+    )
+    evaluation = evaluate_processing_slo(metrics, thresholds)
+    metrics_response = TransactionProcessingMetricsResponse(
+        generated_at=generated_at,
+        window_started_at=window_started_at,
+        window_hours=evaluated_window,
+        **metrics,
+    )
+    return TransactionProcessingSLOResponse(
+        status=evaluation["status"],
+        generated_at=generated_at,
+        window_started_at=window_started_at,
+        window_hours=evaluated_window,
+        sample_size=evaluation["sample_size"],
+        sample_qualified=evaluation["sample_qualified"],
+        thresholds=thresholds.to_dict(),
+        violations=evaluation["violations"],
+        metrics=metrics_response,
     )
 
 
