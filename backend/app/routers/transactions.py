@@ -12,6 +12,10 @@ from app.db import AsyncORM
 from app.schemas import (
     AccountType,
     BulkTransactionRetryResponse,
+    ProcessingSLOIncidentEventHistoryResponse,
+    ProcessingSLOIncidentEventResponse,
+    ProcessingSLOIncidentHistoryResponse,
+    ProcessingSLOIncidentResponse,
     TransactionHistoryResponse,
     TransactionProcessingEventHistoryResponse,
     TransactionProcessingEventResponse,
@@ -84,6 +88,52 @@ def _event_to_response(event) -> TransactionProcessingEventResponse:
         to_status=event.to_status,
         failure_code=event.failure_code,
         detail=event.detail,
+        context=event.event_metadata or {},
+        occurred_at=event.occurred_at,
+    )
+
+
+def _slo_incident_to_response(
+    incident,
+    *,
+    generated_at: datetime,
+) -> ProcessingSLOIncidentResponse:
+    ended_at = incident.resolved_at or generated_at
+    duration_seconds = max(
+        0.0,
+        (ended_at - incident.started_at).total_seconds(),
+    )
+    return ProcessingSLOIncidentResponse(
+        id=incident.id,
+        state="resolved" if incident.resolved_at is not None else "open",
+        severity=incident.peak_status,
+        last_status=incident.current_status,
+        signature=incident.signature,
+        window_hours=incident.window_hours,
+        sample_size=incident.sample_size,
+        sample_qualified=incident.sample_qualified,
+        violations=incident.violations or [],
+        metrics=incident.metrics_snapshot or {},
+        thresholds=incident.thresholds_snapshot or {},
+        started_at=incident.started_at,
+        last_observed_at=incident.last_observed_at,
+        resolved_at=incident.resolved_at,
+        duration_seconds=round(duration_seconds, 3),
+        last_notified_at=incident.last_notified_at,
+        recovery_notified_at=incident.recovery_notified_at,
+        notification_count=incident.notification_count,
+    )
+
+
+def _slo_incident_event_to_response(
+    event,
+) -> ProcessingSLOIncidentEventResponse:
+    return ProcessingSLOIncidentEventResponse(
+        id=event.id,
+        incident_id=event.incident_id,
+        event_type=event.event_type,
+        status=event.status,
+        signature=event.signature,
         context=event.event_metadata or {},
         occurred_at=event.occurred_at,
     )
@@ -219,6 +269,65 @@ async def get_transaction_processing_slo(
         thresholds=thresholds.to_dict(),
         violations=evaluation["violations"],
         metrics=metrics_response,
+    )
+
+
+@router.get(
+    "/transactions/slo/incidents",
+    response_model=ProcessingSLOIncidentHistoryResponse,
+)
+async def get_processing_slo_incidents(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    state: Optional[Literal["open", "resolved"]] = None,
+    severity: Optional[Literal["degraded", "critical"]] = None,
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Вернуть постоянную историю SLO-инцидентов."""
+    generated_at = datetime.now(timezone.utc)
+    incidents, total = await AsyncORM.get_processing_slo_incidents(
+        db,
+        limit=limit,
+        offset=offset,
+        state=state,
+        severity=severity,
+    )
+    return ProcessingSLOIncidentHistoryResponse(
+        items=[
+            _slo_incident_to_response(item, generated_at=generated_at)
+            for item in incidents
+        ],
+        total=total,
+        limit=limit,
+        offset=offset,
+        generated_at=generated_at,
+    )
+
+
+@router.get(
+    "/transactions/slo/incidents/{incident_id}/events",
+    response_model=ProcessingSLOIncidentEventHistoryResponse,
+)
+async def get_processing_slo_incident_events(
+    incident_id: int,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Вернуть append-only хронологию одного SLO-инцидента."""
+    events, total = await AsyncORM.get_processing_slo_incident_events(
+        db,
+        incident_id=incident_id,
+        limit=limit,
+        offset=offset,
+    )
+    if total < 0:
+        raise HTTPException(status_code=404, detail="SLO incident not found")
+    return ProcessingSLOIncidentEventHistoryResponse(
+        items=[_slo_incident_event_to_response(event) for event in events],
+        total=total,
+        limit=limit,
+        offset=offset,
     )
 
 

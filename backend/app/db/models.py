@@ -221,6 +221,102 @@ class TransactionProcessingEvent(Base):
     occurred_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class ProcessingSLOIncident(Base):
+    """Persistent lifecycle of one continuous processing SLO incident."""
+    __tablename__ = "processing_slo_incidents"
+    __table_args__ = (
+        Index(
+            "ix_processing_slo_incidents_timeline",
+            "started_at",
+            "id",
+        ),
+        Index(
+            "ix_processing_slo_incidents_open",
+            "resolved_at",
+            "started_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    current_status = Column(String(20), nullable=False)
+    peak_status = Column(String(20), nullable=False)
+    signature = Column(String(16), nullable=False)
+    window_hours = Column(Integer, nullable=False)
+    sample_size = Column(Integer, nullable=False, default=0, server_default="0")
+    sample_qualified = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    violations = Column(
+        JSON,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::json"),
+    )
+    metrics_snapshot = Column(
+        JSON,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::json"),
+    )
+    thresholds_snapshot = Column(
+        JSON,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::json"),
+    )
+    started_at = Column(DateTime(timezone=True), nullable=False)
+    last_observed_at = Column(DateTime(timezone=True), nullable=False)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    last_notified_at = Column(DateTime(timezone=True), nullable=True)
+    last_notified_status = Column(String(20), nullable=True)
+    last_notified_signature = Column(String(16), nullable=True)
+    recovery_notified_at = Column(DateTime(timezone=True), nullable=True)
+    notification_count = Column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class ProcessingSLOIncidentEvent(Base):
+    """Append-only timeline entry for a processing SLO incident."""
+    __tablename__ = "processing_slo_incident_events"
+    __table_args__ = (
+        Index(
+            "ix_processing_slo_incident_events_timeline",
+            "incident_id",
+            "occurred_at",
+            "id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    incident_id = Column(
+        Integer,
+        ForeignKey("processing_slo_incidents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event_type = Column(String(30), nullable=False)
+    status = Column(String(20), nullable=True)
+    signature = Column(String(16), nullable=True)
+    event_metadata = Column(
+        JSON,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::json"),
+    )
+    occurred_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class DailyYield(Base):
     """Ежедневная расчётная прибыль по накопительному счёту."""
     __tablename__ = "daily_yields"

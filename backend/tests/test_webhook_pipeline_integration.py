@@ -1,6 +1,7 @@
 import asyncio
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,6 +12,7 @@ if RUN_INTEGRATION_TESTS:
     from fastapi.testclient import TestClient
 
     from app.main import app
+    from app.db.async_orm import AsyncORM
     from app.schemas import OllamaParseResult
     from app.services.ollama_client import ollama_client
     from app.tasks.celery_worker import (
@@ -53,6 +55,8 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             await connection.execute(
                 """
                 TRUNCATE TABLE
+                    processing_slo_incident_events,
+                    processing_slo_incidents,
                     unallocated_credits,
                     credit_payments,
                     webhook_events,
@@ -985,6 +989,178 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(len(second_page["items"]), 1)
         self.assertEqual(second_page["items"][0]["merchant"], "FIRST SHOP")
         self.assertEqual(invalid_range.status_code, 422)
+
+    def test_processing_slo_incident_lifecycle_is_persisted(self):
+        started_at = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        thresholds = {
+            "window_hours": 24,
+            "minimum_finalized_transactions": 1,
+            "minimum_completion_rate_percent": 95.0,
+            "maximum_terminal_failures": 0,
+            "maximum_queue_publish_failures": 0,
+            "maximum_failure_events": 5,
+            "maximum_p95_processing_seconds": 30.0,
+            "alert_cooldown_minutes": 60,
+        }
+        metrics = {"terminal_failed_transactions": 1}
+        incident_evaluation = {
+            "status": "critical",
+            "sample_size": 1,
+            "sample_qualified": True,
+            "violations": [
+                {
+                    "metric": "terminal_failed_transactions",
+                    "severity": "critical",
+                    "observed": 1,
+                    "threshold": 0,
+                    "comparison": "maximum",
+                }
+            ],
+            "signature": "criticalfailure1",
+        }
+        healthy_evaluation = {
+            "status": "healthy",
+            "sample_size": 1,
+            "sample_qualified": True,
+            "violations": [],
+            "signature": "healthysignature",
+        }
+
+        async def exercise_lifecycle():
+            await AsyncORM.init()
+            try:
+                async with AsyncORM.get_session()() as session:
+                    incident, notify, recovered = (
+                        await AsyncORM.observe_processing_slo(
+                            session,
+                            evaluation=incident_evaluation,
+                            metrics=metrics,
+                            thresholds=thresholds,
+                            window_hours=24,
+                            observed_at=started_at,
+                            cooldown_minutes=60,
+                        )
+                    )
+                    await session.commit()
+                    incident_id = incident.id
+                self.assertTrue(notify)
+                self.assertFalse(recovered)
+
+                async with AsyncORM.get_session()() as session:
+                    await AsyncORM.mark_processing_slo_incident_notified(
+                        session,
+                        incident_id=incident_id,
+                        notified_at=started_at,
+                        recovered=False,
+                    )
+                    await session.commit()
+
+                async with AsyncORM.get_session()() as session:
+                    repeated, notify, _ = await AsyncORM.observe_processing_slo(
+                        session,
+                        evaluation=incident_evaluation,
+                        metrics=metrics,
+                        thresholds=thresholds,
+                        window_hours=24,
+                        observed_at=started_at + timedelta(minutes=30),
+                        cooldown_minutes=60,
+                    )
+                    await session.commit()
+                self.assertEqual(repeated.id, incident_id)
+                self.assertFalse(notify)
+
+                async with AsyncORM.get_session()() as session:
+                    _, notify, _ = await AsyncORM.observe_processing_slo(
+                        session,
+                        evaluation=incident_evaluation,
+                        metrics=metrics,
+                        thresholds=thresholds,
+                        window_hours=24,
+                        observed_at=started_at + timedelta(minutes=61),
+                        cooldown_minutes=60,
+                    )
+                    await session.commit()
+                self.assertTrue(notify)
+
+                async with AsyncORM.get_session()() as session:
+                    await AsyncORM.mark_processing_slo_incident_notified(
+                        session,
+                        incident_id=incident_id,
+                        notified_at=started_at + timedelta(minutes=61),
+                        recovered=False,
+                    )
+                    await session.commit()
+
+                async with AsyncORM.get_session()() as session:
+                    resolved, notify, recovered = (
+                        await AsyncORM.observe_processing_slo(
+                            session,
+                            evaluation=healthy_evaluation,
+                            metrics={},
+                            thresholds=thresholds,
+                            window_hours=24,
+                            observed_at=started_at + timedelta(minutes=90),
+                            cooldown_minutes=60,
+                        )
+                    )
+                    await session.commit()
+                self.assertEqual(resolved.id, incident_id)
+                self.assertTrue(notify)
+                self.assertTrue(recovered)
+
+                async with AsyncORM.get_session()() as session:
+                    await AsyncORM.mark_processing_slo_incident_notified(
+                        session,
+                        incident_id=incident_id,
+                        notified_at=started_at + timedelta(minutes=90),
+                        recovered=True,
+                    )
+                    await session.commit()
+                return incident_id
+            finally:
+                await AsyncORM.close()
+
+        incident_id = asyncio.run(exercise_lifecycle())
+        with TestClient(app) as client:
+            response = client.get(
+                "/api/transactions/slo/incidents",
+                params={"state": "resolved", "severity": "critical"},
+            )
+            timeline_response = client.get(
+                f"/api/transactions/slo/incidents/{incident_id}/events"
+            )
+            missing_timeline = client.get(
+                "/api/transactions/slo/incidents/999999/events"
+            )
+            invalid = client.get(
+                "/api/transactions/slo/incidents",
+                params={"state": "unknown"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        history = response.json()
+        self.assertEqual(history["total"], 1)
+        incident = history["items"][0]
+        self.assertEqual(incident["id"], incident_id)
+        self.assertEqual(incident["state"], "resolved")
+        self.assertEqual(incident["severity"], "critical")
+        self.assertEqual(incident["last_status"], "critical")
+        self.assertEqual(incident["duration_seconds"], 5400.0)
+        self.assertEqual(incident["notification_count"], 3)
+        self.assertIsNotNone(incident["recovery_notified_at"])
+        self.assertEqual(timeline_response.status_code, 200)
+        self.assertEqual(
+            [item["event_type"] for item in timeline_response.json()["items"]],
+            [
+                "opened",
+                "notification_sent",
+                "notification_sent",
+                "resolved",
+                "recovery_notified",
+            ],
+        )
+        self.assertEqual(missing_timeline.status_code, 404)
+        self.assertEqual(invalid.status_code, 422)
 
     def test_webhook_worker_financial_logic_and_duplicate_delivery(self):
         with patch.object(process_sms_task, "delay") as delay:

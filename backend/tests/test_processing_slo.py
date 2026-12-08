@@ -1,7 +1,5 @@
-import json
 import os
 import unittest
-from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from app.services.processing_slo import (
@@ -10,7 +8,6 @@ from app.services.processing_slo import (
     build_processing_slo_message,
     evaluate_processing_slo,
     get_processing_slo_thresholds,
-    notification_decision,
 )
 
 
@@ -89,70 +86,6 @@ class ProcessingSLOTests(unittest.TestCase):
             thresholds = get_processing_slo_thresholds()
 
         self.assertEqual(thresholds, DEFAULT_SLO_THRESHOLDS)
-
-    def test_notifications_are_deduplicated_and_repeated_after_cooldown(self):
-        now = datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc)
-        incident = evaluate_processing_slo(
-            self.metrics(terminal_failed_transactions=1),
-            DEFAULT_SLO_THRESHOLDS,
-        )
-        notify, recovered, state = notification_decision(
-            None,
-            incident,
-            now=now,
-            cooldown_minutes=60,
-        )
-        duplicate, _, duplicate_state = notification_decision(
-            state,
-            incident,
-            now=now + timedelta(minutes=30),
-            cooldown_minutes=60,
-        )
-        reminder, _, _ = notification_decision(
-            duplicate_state,
-            incident,
-            now=now + timedelta(minutes=61),
-            cooldown_minutes=60,
-        )
-
-        self.assertTrue(notify)
-        self.assertFalse(recovered)
-        self.assertFalse(duplicate)
-        self.assertTrue(reminder)
-
-    def test_recovery_is_notified_once(self):
-        now = datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc)
-        incident = evaluate_processing_slo(
-            self.metrics(terminal_failed_transactions=1),
-            DEFAULT_SLO_THRESHOLDS,
-        )
-        healthy = evaluate_processing_slo(
-            self.metrics(),
-            DEFAULT_SLO_THRESHOLDS,
-        )
-        _, _, incident_state = notification_decision(
-            None,
-            incident,
-            now=now,
-            cooldown_minutes=60,
-        )
-        notify, recovered, healthy_state = notification_decision(
-            incident_state,
-            healthy,
-            now=now + timedelta(minutes=5),
-            cooldown_minutes=60,
-        )
-        duplicate, _, _ = notification_decision(
-            healthy_state,
-            healthy,
-            now=now + timedelta(minutes=10),
-            cooldown_minutes=60,
-        )
-
-        self.assertTrue(notify)
-        self.assertTrue(recovered)
-        self.assertFalse(duplicate)
-        self.assertEqual(json.loads(healthy_state)["status"], "healthy")
 
     def test_alert_message_contains_only_aggregate_context(self):
         evaluation = evaluate_processing_slo(

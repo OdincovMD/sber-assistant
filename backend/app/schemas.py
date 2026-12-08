@@ -187,6 +187,62 @@ class TransactionProcessingSLOResponse(BaseModel):
     metrics: TransactionProcessingMetricsResponse
 
 
+class ProcessingSLOIncidentResponse(BaseModel):
+    """One persistent processing SLO incident lifecycle."""
+    id: int
+    state: Literal["open", "resolved"]
+    severity: Literal["degraded", "critical"]
+    last_status: Literal["degraded", "critical"]
+    signature: str
+    window_hours: int
+    sample_size: int
+    sample_qualified: bool
+    violations: list[ProcessingSLOViolationResponse]
+    metrics: dict
+    thresholds: ProcessingSLOThresholdsResponse
+    started_at: datetime
+    last_observed_at: datetime
+    resolved_at: Optional[datetime] = None
+    duration_seconds: float
+    last_notified_at: Optional[datetime] = None
+    recovery_notified_at: Optional[datetime] = None
+    notification_count: int
+
+
+class ProcessingSLOIncidentHistoryResponse(BaseModel):
+    """Paginated SLO incident history."""
+    items: list[ProcessingSLOIncidentResponse]
+    total: int
+    limit: int
+    offset: int
+    generated_at: datetime
+
+
+class ProcessingSLOIncidentEventResponse(BaseModel):
+    """One immutable event in an SLO incident timeline."""
+    id: int
+    incident_id: int
+    event_type: Literal[
+        "opened",
+        "updated",
+        "notification_sent",
+        "resolved",
+        "recovery_notified",
+    ]
+    status: Optional[Literal["healthy", "degraded", "critical"]] = None
+    signature: Optional[str] = None
+    context: dict
+    occurred_at: datetime
+
+
+class ProcessingSLOIncidentEventHistoryResponse(BaseModel):
+    """Paginated append-only timeline for one SLO incident."""
+    items: list[ProcessingSLOIncidentEventResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 class TransactionRetryResponse(BaseModel):
     """Результат повторной постановки транзакции в очередь."""
     status: Literal["queued"] = "queued"

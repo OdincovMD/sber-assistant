@@ -1,11 +1,9 @@
 """SLO evaluation and notification rules for transaction processing."""
 
 import hashlib
-import json
 import math
 import os
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import Literal
 
 
@@ -241,49 +239,3 @@ def build_processing_slo_message(
         )
     lines.extend(["", "Проверка: GET /api/transactions/slo"])
     return "\n".join(lines)
-
-
-def notification_decision(
-    previous_state_json: str | None,
-    evaluation: dict,
-    *,
-    now: datetime,
-    cooldown_minutes: int,
-) -> tuple[bool, bool, str]:
-    """Return notify/recovered flags and the state to persist after success."""
-    previous: dict = {}
-    if previous_state_json:
-        try:
-            previous = json.loads(previous_state_json)
-        except (TypeError, ValueError):
-            previous = {}
-
-    previous_status = previous.get("status")
-    recovered = (
-        evaluation["status"] == "healthy"
-        and previous_status in {"degraded", "critical"}
-    )
-    changed = (
-        evaluation["status"] != previous_status
-        or evaluation["signature"] != previous.get("signature")
-    )
-    reminder_due = False
-    notified_at = previous.get("notified_at")
-    if notified_at and evaluation["status"] != "healthy":
-        try:
-            elapsed = now - datetime.fromisoformat(notified_at)
-            reminder_due = elapsed.total_seconds() >= cooldown_minutes * 60
-        except (TypeError, ValueError):
-            reminder_due = True
-
-    should_notify = recovered or (
-        evaluation["status"] != "healthy" and (changed or reminder_due)
-    )
-    state = {
-        "status": evaluation["status"],
-        "signature": evaluation["signature"],
-        "notified_at": (
-            now.isoformat() if should_notify else previous.get("notified_at")
-        ),
-    }
-    return should_notify, recovered, json.dumps(state, sort_keys=True)

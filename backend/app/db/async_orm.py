@@ -9,7 +9,7 @@ AsyncORM — единый класс для всех взаимодействи�
 """
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -27,6 +27,8 @@ from app.db.models import (
     Transaction, WebhookEvent, TransactionProcessingEvent, TransactionType,
     AccountType, BillingPeriod, BudgetLimit,
     CreditPayment, UnallocatedCredit, InvestmentLot, InvestmentPrice, FundType,
+    ProcessingSLOIncident,
+    ProcessingSLOIncidentEvent,
 )
 from app.services.billing_period_state import (
     BillingPeriodState,
@@ -793,6 +795,276 @@ class AsyncORM:
             ),
             "p95_processing_seconds": optional_round(latency.p95_seconds),
         }
+
+    @staticmethod
+    def _record_processing_slo_incident_event(
+        session: AsyncSession,
+        *,
+        incident_id: int,
+        event_type: str,
+        occurred_at: datetime,
+        status: Optional[str] = None,
+        signature: Optional[str] = None,
+        metadata: Optional[dict] = None,
+    ) -> None:
+        session.add(
+            ProcessingSLOIncidentEvent(
+                incident_id=incident_id,
+                event_type=event_type,
+                status=status,
+                signature=signature,
+                event_metadata=metadata or {},
+                occurred_at=occurred_at,
+            )
+        )
+
+    @classmethod
+    async def observe_processing_slo(
+        cls,
+        session: AsyncSession,
+        *,
+        evaluation: dict,
+        metrics: dict,
+        thresholds: dict,
+        window_hours: int,
+        observed_at: datetime,
+        cooldown_minutes: int,
+    ) -> tuple[Optional[ProcessingSLOIncident], bool, bool]:
+        """Persist one SLO observation and decide whether to notify."""
+        # Serialize concurrent beat/manual invocations inside PostgreSQL too.
+        await session.execute(select(func.pg_advisory_xact_lock(20261208)))
+        open_result = await session.execute(
+            select(ProcessingSLOIncident)
+            .where(ProcessingSLOIncident.resolved_at.is_(None))
+            .order_by(ProcessingSLOIncident.started_at.desc())
+            .limit(1)
+            .with_for_update()
+        )
+        incident = open_result.scalar_one_or_none()
+
+        if evaluation["status"] == "healthy":
+            if incident is not None:
+                incident.last_observed_at = observed_at
+                incident.resolved_at = observed_at
+                if incident.last_notified_at is None:
+                    incident.recovery_notified_at = observed_at
+                cls._record_processing_slo_incident_event(
+                    session,
+                    incident_id=incident.id,
+                    event_type="resolved",
+                    occurred_at=observed_at,
+                    status="healthy",
+                    signature=evaluation["signature"],
+                    metadata={"sample_size": evaluation["sample_size"]},
+                )
+                await session.flush()
+                should_notify = (
+                    incident.last_notified_at is not None
+                    and incident.recovery_notified_at is None
+                )
+                return incident, should_notify, should_notify
+
+            pending_recovery_result = await session.execute(
+                select(ProcessingSLOIncident)
+                .where(
+                    ProcessingSLOIncident.resolved_at.is_not(None),
+                    ProcessingSLOIncident.last_notified_at.is_not(None),
+                    ProcessingSLOIncident.recovery_notified_at.is_(None),
+                )
+                .order_by(ProcessingSLOIncident.resolved_at.desc())
+                .limit(1)
+                .with_for_update()
+            )
+            pending_recovery = pending_recovery_result.scalar_one_or_none()
+            return (
+                pending_recovery,
+                pending_recovery is not None,
+                pending_recovery is not None,
+            )
+
+        if incident is None:
+            incident = ProcessingSLOIncident(
+                current_status=evaluation["status"],
+                peak_status=evaluation["status"],
+                signature=evaluation["signature"],
+                window_hours=window_hours,
+                sample_size=evaluation["sample_size"],
+                sample_qualified=evaluation["sample_qualified"],
+                violations=evaluation["violations"],
+                metrics_snapshot=metrics,
+                thresholds_snapshot=thresholds,
+                started_at=observed_at,
+                last_observed_at=observed_at,
+            )
+            session.add(incident)
+            await session.flush()
+            cls._record_processing_slo_incident_event(
+                session,
+                incident_id=incident.id,
+                event_type="opened",
+                occurred_at=observed_at,
+                status=evaluation["status"],
+                signature=evaluation["signature"],
+                metadata={
+                    "sample_size": evaluation["sample_size"],
+                    "violations": evaluation["violations"],
+                },
+            )
+        else:
+            previous_status = incident.current_status
+            previous_signature = incident.signature
+            incident.current_status = evaluation["status"]
+            if evaluation["status"] == "critical":
+                incident.peak_status = "critical"
+            incident.signature = evaluation["signature"]
+            incident.window_hours = window_hours
+            incident.sample_size = evaluation["sample_size"]
+            incident.sample_qualified = evaluation["sample_qualified"]
+            incident.violations = evaluation["violations"]
+            incident.metrics_snapshot = metrics
+            incident.thresholds_snapshot = thresholds
+            incident.last_observed_at = observed_at
+            if (
+                previous_status != evaluation["status"]
+                or previous_signature != evaluation["signature"]
+            ):
+                cls._record_processing_slo_incident_event(
+                    session,
+                    incident_id=incident.id,
+                    event_type="updated",
+                    occurred_at=observed_at,
+                    status=evaluation["status"],
+                    signature=evaluation["signature"],
+                    metadata={
+                        "previous_status": previous_status,
+                        "previous_signature": previous_signature,
+                        "sample_size": evaluation["sample_size"],
+                        "violations": evaluation["violations"],
+                    },
+                )
+
+        changed_since_notification = (
+            incident.last_notified_status != evaluation["status"]
+            or incident.last_notified_signature != evaluation["signature"]
+        )
+        reminder_due = (
+            incident.last_notified_at is not None
+            and incident.last_notified_at
+            <= observed_at - timedelta(minutes=cooldown_minutes)
+        )
+        should_notify = (
+            incident.last_notified_at is None
+            or changed_since_notification
+            or reminder_due
+        )
+        return incident, should_notify, False
+
+    @classmethod
+    async def mark_processing_slo_incident_notified(
+        cls,
+        session: AsyncSession,
+        *,
+        incident_id: int,
+        notified_at: datetime,
+        recovered: bool,
+    ) -> Optional[ProcessingSLOIncident]:
+        """Record a successfully delivered incident or recovery alert."""
+        result = await session.execute(
+            select(ProcessingSLOIncident)
+            .where(ProcessingSLOIncident.id == incident_id)
+            .with_for_update()
+        )
+        incident = result.scalar_one_or_none()
+        if incident is None:
+            return None
+
+        incident.notification_count += 1
+        if recovered:
+            incident.recovery_notified_at = notified_at
+        else:
+            incident.last_notified_at = notified_at
+            incident.last_notified_status = incident.current_status
+            incident.last_notified_signature = incident.signature
+        cls._record_processing_slo_incident_event(
+            session,
+            incident_id=incident.id,
+            event_type=("recovery_notified" if recovered else "notification_sent"),
+            occurred_at=notified_at,
+            status=("healthy" if recovered else incident.current_status),
+            signature=incident.signature,
+            metadata={"notification_count": incident.notification_count},
+        )
+        await session.flush()
+        return incident
+
+    @classmethod
+    async def get_processing_slo_incidents(
+        cls,
+        session: AsyncSession,
+        *,
+        limit: int,
+        offset: int,
+        state: Optional[str] = None,
+        severity: Optional[str] = None,
+    ) -> tuple[list[ProcessingSLOIncident], int]:
+        """Return paginated SLO incident history, newest first."""
+        filters = []
+        if state == "open":
+            filters.append(ProcessingSLOIncident.resolved_at.is_(None))
+        elif state == "resolved":
+            filters.append(ProcessingSLOIncident.resolved_at.is_not(None))
+        if severity is not None:
+            filters.append(ProcessingSLOIncident.peak_status == severity)
+
+        total_result = await session.execute(
+            select(func.count(ProcessingSLOIncident.id)).where(*filters)
+        )
+        result = await session.execute(
+            select(ProcessingSLOIncident)
+            .where(*filters)
+            .order_by(
+                ProcessingSLOIncident.started_at.desc(),
+                ProcessingSLOIncident.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(result.scalars().all()), total_result.scalar_one()
+
+    @classmethod
+    async def get_processing_slo_incident_events(
+        cls,
+        session: AsyncSession,
+        *,
+        incident_id: int,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[ProcessingSLOIncidentEvent], int]:
+        """Return one incident's append-only timeline."""
+        exists_result = await session.execute(
+            select(ProcessingSLOIncident.id).where(
+                ProcessingSLOIncident.id == incident_id
+            )
+        )
+        if exists_result.scalar_one_or_none() is None:
+            return [], -1
+
+        total_result = await session.execute(
+            select(func.count(ProcessingSLOIncidentEvent.id)).where(
+                ProcessingSLOIncidentEvent.incident_id == incident_id
+            )
+        )
+        result = await session.execute(
+            select(ProcessingSLOIncidentEvent)
+            .where(ProcessingSLOIncidentEvent.incident_id == incident_id)
+            .order_by(
+                ProcessingSLOIncidentEvent.occurred_at,
+                ProcessingSLOIncidentEvent.id,
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(result.scalars().all()), total_result.scalar_one()
 
     @classmethod
     async def get_or_create_webhook_event(

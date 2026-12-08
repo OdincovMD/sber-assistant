@@ -33,7 +33,6 @@ from app.services.processing_slo import (
     build_processing_slo_message,
     evaluate_processing_slo,
     get_processing_slo_thresholds,
-    notification_decision,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,7 +49,6 @@ QUEUE_RECOVERY_BATCH_SIZE = int(
 FAILURE_ALERT_BATCH_SIZE = int(
     os.getenv("FAILURE_ALERT_BATCH_SIZE", "20")
 )
-SLO_ALERT_STATE_KEY = "sber-assistant:processing-slo-alert-state"
 SLO_ALERT_LOCK_KEY = "sber-assistant:processing-slo-alert-lock"
 
 # Маппинг строки type → enum
@@ -742,13 +740,11 @@ def send_failed_transaction_alerts():
 @celery_app.task(name="app.tasks.celery_worker.monitor_processing_slo")
 def monitor_processing_slo():
     """Evaluate processing SLO and send deduplicated VK incident alerts."""
-    if (
-        not settings.vk_bot_token
-        or settings.vk_bot_token == "YOUR_VK_BOT_TOKEN"
-        or not settings.vk_user_id
-    ):
-        logger.info("Processing SLO alerts are disabled: VK is not configured")
-        return
+    vk_enabled = bool(
+        settings.vk_bot_token
+        and settings.vk_bot_token != "YOUR_VK_BOT_TOKEN"
+        and settings.vk_user_id
+    )
 
     async def _inner():
         from redis.asyncio import Redis
@@ -779,16 +775,22 @@ def monitor_processing_slo():
                     window_started_at=window_started_at,
                     generated_at=generated_at,
                 )
-
             evaluation = evaluate_processing_slo(metrics, thresholds)
-            previous_state = await redis_client.get(SLO_ALERT_STATE_KEY)
-            should_notify, recovered, next_state = notification_decision(
-                previous_state,
-                evaluation,
-                now=generated_at,
-                cooldown_minutes=thresholds.alert_cooldown_minutes,
-            )
-            if should_notify:
+            async with AsyncORM.get_session()() as session:
+                incident, should_notify, recovered = (
+                    await AsyncORM.observe_processing_slo(
+                        session,
+                        evaluation=evaluation,
+                        metrics=metrics,
+                        thresholds=thresholds.to_dict(),
+                        window_hours=thresholds.window_hours,
+                        observed_at=generated_at,
+                        cooldown_minutes=thresholds.alert_cooldown_minutes,
+                    )
+                )
+                await session.commit()
+
+            if should_notify and incident is not None and vk_enabled:
                 vk = VkBotClient(
                     settings.vk_bot_token,
                     settings.vk_user_id,
@@ -800,17 +802,26 @@ def monitor_processing_slo():
                     recovered=recovered,
                 )
                 await vk.send_message(message)
+                async with AsyncORM.get_session()() as session:
+                    await AsyncORM.mark_processing_slo_incident_notified(
+                        session,
+                        incident_id=incident.id,
+                        notified_at=datetime.now(timezone.utc),
+                        recovered=recovered,
+                    )
+                    await session.commit()
                 logger.warning(
-                    "Processing SLO notification sent: status=%s recovered=%s",
+                    "Processing SLO notification sent: incident=%s "
+                    "status=%s recovered=%s",
+                    incident.id,
                     evaluation["status"],
                     recovered,
                 )
-
-            await redis_client.set(
-                SLO_ALERT_STATE_KEY,
-                next_state,
-                ex=30 * 24 * 60 * 60,
-            )
+            elif should_notify and incident is not None:
+                logger.info(
+                    "Processing SLO incident %s persisted; VK is not configured",
+                    incident.id,
+                )
         except Exception:
             logger.exception("Processing SLO monitor failed")
         finally:
