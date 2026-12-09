@@ -218,6 +218,27 @@ class ProcessingSLOIncidentHistoryResponse(BaseModel):
     generated_at: datetime
 
 
+class ProcessingSLOViolationFrequencyResponse(BaseModel):
+    """Number of distinct incidents affected by one threshold breach."""
+    metric: str
+    incident_count: int
+
+
+class ProcessingSLOIncidentAnalyticsResponse(BaseModel):
+    """Reliability statistics derived from the recorded incident history."""
+    window_days: int
+    window_started_at: datetime
+    generated_at: datetime
+    incident_count: int
+    started_count: int
+    resolved_count: int
+    open_count: int
+    mttr_seconds: Optional[float] = None
+    violation_seconds: float
+    incident_free_percent: float
+    top_violations: list[ProcessingSLOViolationFrequencyResponse]
+
+
 class ProcessingSLOIncidentEventResponse(BaseModel):
     """One immutable event in an SLO incident timeline."""
     id: int

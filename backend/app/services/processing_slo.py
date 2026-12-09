@@ -3,8 +3,15 @@
 import hashlib
 import math
 import os
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from datetime import datetime
+from itertools import groupby
+from operator import itemgetter
 from typing import Literal
+
+from app.services.processing_metrics import optional_round, percentage
 
 
 SLOStatus = Literal["healthy", "degraded", "critical"]
@@ -239,3 +246,62 @@ def build_processing_slo_message(
         )
     lines.extend(["", "Проверка: GET /api/transactions/slo"])
     return "\n".join(lines)
+
+
+def summarize_processing_slo_incidents(
+    rows: Iterable[tuple[int, datetime, datetime | None, list[dict] | None]],
+    *,
+    window_started_at: datetime,
+    generated_at: datetime,
+) -> dict:
+    """Summarize incident/event rows ordered by incident start and ID."""
+    started_count = open_count = resolved_count = 0
+    resolved_seconds = violation_seconds = 0.0
+    covered_until = window_started_at
+    violation_counts: Counter[str] = Counter()
+
+    for _, incident_rows in groupby(rows, key=itemgetter(0)):
+        _, started_at, resolved_at, violations = next(incident_rows)
+        if started_at >= window_started_at:
+            started_count += 1
+        if resolved_at is None or resolved_at > generated_at:
+            open_count += 1
+        else:
+            resolved_count += 1
+            resolved_seconds += (resolved_at - started_at).total_seconds()
+
+        # Count only the uncovered part of each interval inside the window.
+        interval_start = max(started_at, covered_until)
+        interval_end = min(resolved_at or generated_at, generated_at)
+        if interval_end > interval_start:
+            violation_seconds += (interval_end - interval_start).total_seconds()
+            covered_until = interval_end
+
+        metrics = {violation["metric"] for violation in (violations or [])}
+        for _, _, _, event_violations in incident_rows:
+            metrics.update(
+                violation["metric"] for violation in (event_violations or [])
+            )
+        violation_counts.update(metrics)
+
+    window_seconds = (generated_at - window_started_at).total_seconds()
+    return {
+        "incident_count": open_count + resolved_count,
+        "started_count": started_count,
+        "resolved_count": resolved_count,
+        "open_count": open_count,
+        "mttr_seconds": optional_round(
+            resolved_seconds / resolved_count if resolved_count else None
+        ),
+        "violation_seconds": round(violation_seconds, 3),
+        "incident_free_percent": percentage(
+            window_seconds - violation_seconds,
+            window_seconds,
+        ),
+        "top_violations": [
+            {"metric": metric, "incident_count": count}
+            for metric, count in sorted(
+                violation_counts.items(), key=lambda item: (-item[1], item[0])
+            )
+        ],
+    }

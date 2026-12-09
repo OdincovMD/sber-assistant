@@ -13,6 +13,7 @@ if RUN_INTEGRATION_TESTS:
 
     from app.main import app
     from app.db.async_orm import AsyncORM
+    from app.db.models import ProcessingSLOIncident, ProcessingSLOIncidentEvent
     from app.schemas import OllamaParseResult
     from app.services.ollama_client import ollama_client
     from app.tasks.celery_worker import (
@@ -249,6 +250,9 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                     unavailable_response = client.get("/health/ready")
 
                 missing_key = client.get("/api/transactions")
+                missing_analytics_key = client.get(
+                    "/api/transactions/slo/incidents/analytics"
+                )
                 wrong_key = client.get(
                     "/api/transactions",
                     headers={"X-API-Key": "wrong-secret"},
@@ -273,6 +277,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             "error",
         )
         self.assertEqual(missing_key.status_code, 401)
+        self.assertEqual(missing_analytics_key.status_code, 401)
         self.assertEqual(wrong_key.status_code, 401)
         self.assertEqual(wrong_key.headers["www-authenticate"], "ApiKey")
         self.assertEqual(authorized.status_code, 200)
@@ -1161,6 +1166,121 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(missing_timeline.status_code, 404)
         self.assertEqual(invalid.status_code, 422)
+
+    def test_slo_analytics_clips_intervals_and_counts_distinct_breaches(self):
+        now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+        endpoint = "/api/transactions/slo/incidents/analytics"
+
+        async def seed_incidents():
+            fixtures = [
+                (-9, -7, [(-9, ["completion_rate_percent"])]),
+                (
+                    -8,
+                    -6,
+                    [
+                        (-8, ["queue_publish_failures"]),
+                        (-7.5, ["terminal_failed_transactions"]),
+                        (
+                            -6.5,
+                            ["terminal_failed_transactions", "p95_processing_seconds"],
+                        ),
+                    ],
+                ),
+                (-2, -1, [(-2, ["terminal_failed_transactions"])]),
+                (
+                    -1.5,
+                    None,
+                    [(-1.5, ["failure_events", "terminal_failed_transactions"])],
+                ),
+                (0, None, [(0, ["queue_publish_failures"])]),
+            ]
+            await AsyncORM.init()
+            try:
+                async with AsyncORM.get_session()() as session:
+                    for start, end, events in fixtures:
+                        started_at = now + timedelta(days=start)
+                        resolved_at = (
+                            now + timedelta(days=end) if end is not None else None
+                        )
+                        incident = ProcessingSLOIncident(
+                            started_at=started_at,
+                            resolved_at=resolved_at,
+                            last_observed_at=resolved_at or started_at,
+                            current_status="degraded",
+                            peak_status="degraded",
+                            signature="test",
+                            window_hours=24,
+                        )
+                        session.add(incident)
+                        await session.flush()
+                        for index, (day, metrics) in enumerate(events):
+                            session.add(
+                                ProcessingSLOIncidentEvent(
+                                    incident_id=incident.id,
+                                    event_type="updated" if index else "opened",
+                                    occurred_at=now + timedelta(days=day),
+                                    event_metadata={
+                                        "violations": [
+                                            {"metric": metric} for metric in metrics
+                                        ]
+                                    },
+                                )
+                            )
+                    await session.commit()
+            finally:
+                await AsyncORM.close()
+
+        with patch("app.routers.transactions.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            with TestClient(app) as client:
+                empty_response = client.get(endpoint)
+                invalid_response = client.get(endpoint, params={"window_days": 31})
+            asyncio.run(seed_incidents())
+            with TestClient(app) as client:
+                weekly_response = client.get(endpoint)
+                monthly_response = client.get(endpoint, params={"window_days": 30})
+
+        self.assertEqual(empty_response.status_code, 200)
+        empty = empty_response.json()
+        self.assertEqual(empty["incident_count"], 0)
+        self.assertEqual(empty["incident_free_percent"], 100)
+        self.assertIsNone(empty["mttr_seconds"])
+        self.assertEqual(empty["top_violations"], [])
+        self.assertEqual(invalid_response.status_code, 422)
+
+        self.assertEqual(weekly_response.status_code, 200)
+        weekly = weekly_response.json()
+        self.assertEqual(weekly["window_days"], 7)
+        self.assertEqual(weekly["incident_count"], 3)
+        self.assertEqual(weekly["started_count"], 2)
+        self.assertEqual(weekly["resolved_count"], 2)
+        self.assertEqual(weekly["open_count"], 1)
+        self.assertEqual(weekly["mttr_seconds"], 129600)
+        self.assertEqual(weekly["violation_seconds"], 259200)
+        self.assertEqual(weekly["incident_free_percent"], 57.14)
+        self.assertEqual(
+            weekly["top_violations"],
+            [
+                {"metric": "terminal_failed_transactions", "incident_count": 3},
+                {"metric": "failure_events", "incident_count": 1},
+                {"metric": "p95_processing_seconds", "incident_count": 1},
+            ],
+        )
+
+        self.assertEqual(monthly_response.status_code, 200)
+        monthly = monthly_response.json()
+        self.assertEqual(monthly["window_days"], 30)
+        self.assertEqual(monthly["incident_count"], 4)
+        self.assertEqual(monthly["started_count"], 4)
+        self.assertEqual(monthly["resolved_count"], 3)
+        self.assertEqual(monthly["open_count"], 1)
+        self.assertEqual(monthly["mttr_seconds"], 144000)
+        self.assertEqual(monthly["violation_seconds"], 432000)
+        self.assertEqual(monthly["incident_free_percent"], 83.33)
+        self.assertIn(
+            {"metric": "queue_publish_failures", "incident_count": 1},
+            monthly["top_violations"],
+        )
 
     def test_webhook_worker_financial_logic_and_duplicate_delivery(self):
         with patch.object(process_sms_task, "delay") as delay:

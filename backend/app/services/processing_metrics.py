@@ -1,7 +1,7 @@
 """Pure calculations used by operational processing metrics."""
 
 
-def percentage(numerator: int, denominator: int) -> float:
+def percentage(numerator: float, denominator: float) -> float:
     """Return a stable percentage without division-by-zero surprises."""
     if denominator <= 0:
         return 0.0

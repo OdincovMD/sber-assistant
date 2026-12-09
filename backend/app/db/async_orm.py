@@ -41,6 +41,7 @@ from app.services.failure_classification import (
 from app.services.transaction_retry import prepare_transaction_for_retry
 from app.services.processing_events import record_processing_event
 from app.services.processing_metrics import optional_round, percentage
+from app.services.processing_slo import summarize_processing_slo_incidents
 
 logger = logging.getLogger(__name__)
 
@@ -1030,6 +1031,72 @@ class AsyncORM:
             .offset(offset)
         )
         return list(result.scalars().all()), total_result.scalar_one()
+
+    @classmethod
+    async def get_processing_slo_incident_analytics(
+        cls,
+        session: AsyncSession,
+        *,
+        window_started_at: datetime,
+        generated_at: datetime,
+    ) -> dict:
+        """Read overlapping incidents and their in-window threshold breaches."""
+        incident = ProcessingSLOIncident
+        event = ProcessingSLOIncidentEvent
+        evaluation_events = ("opened", "updated")
+        previous_event = aliased(event)
+        # Carry forward only the last evaluation at the start of the window.
+        carry_in_event_id = (
+            select(previous_event.id)
+            .where(
+                previous_event.incident_id == incident.id,
+                previous_event.event_type.in_(evaluation_events),
+                previous_event.occurred_at <= window_started_at,
+            )
+            .order_by(previous_event.occurred_at.desc(), previous_event.id.desc())
+            .limit(1)
+            .correlate(incident)
+            .scalar_subquery()
+        )
+        result = await session.execute(
+            select(
+                incident.id,
+                incident.started_at,
+                incident.resolved_at,
+                event.event_metadata["violations"],
+            )
+            .select_from(incident)
+            .outerjoin(
+                event,
+                and_(
+                    event.incident_id == incident.id,
+                    event.event_type.in_(evaluation_events),
+                    event.occurred_at >= incident.started_at,
+                    event.occurred_at < generated_at,
+                    or_(
+                        incident.resolved_at.is_(None),
+                        event.occurred_at <= incident.resolved_at,
+                    ),
+                    or_(
+                        event.occurred_at > window_started_at,
+                        event.id == carry_in_event_id,
+                    ),
+                ),
+            )
+            .where(
+                incident.started_at < generated_at,
+                or_(
+                    incident.resolved_at.is_(None),
+                    incident.resolved_at > window_started_at,
+                ),
+            )
+            .order_by(incident.started_at, incident.id)
+        )
+        return summarize_processing_slo_incidents(
+            result.tuples(),
+            window_started_at=window_started_at,
+            generated_at=generated_at,
+        )
 
     @classmethod
     async def get_processing_slo_incident_events(

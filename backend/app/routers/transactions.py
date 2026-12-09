@@ -12,6 +12,7 @@ from app.db import AsyncORM
 from app.schemas import (
     AccountType,
     BulkTransactionRetryResponse,
+    ProcessingSLOIncidentAnalyticsResponse,
     ProcessingSLOIncidentEventHistoryResponse,
     ProcessingSLOIncidentEventResponse,
     ProcessingSLOIncidentHistoryResponse,
@@ -301,6 +302,30 @@ async def get_processing_slo_incidents(
         limit=limit,
         offset=offset,
         generated_at=generated_at,
+    )
+
+
+@router.get(
+    "/transactions/slo/incidents/analytics",
+    response_model=ProcessingSLOIncidentAnalyticsResponse,
+)
+async def get_processing_slo_incident_analytics(
+    window_days: int = Query(7, ge=1, le=30),
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Сводка надёжности по журналу SLO-инцидентов."""
+    generated_at = datetime.now(timezone.utc)
+    window_started_at = generated_at - timedelta(days=window_days)
+    analytics = await AsyncORM.get_processing_slo_incident_analytics(
+        db,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+    )
+    return ProcessingSLOIncidentAnalyticsResponse(
+        window_days=window_days,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+        **analytics,
     )
 
 
