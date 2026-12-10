@@ -4,9 +4,9 @@ import hashlib
 import math
 import os
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import groupby
 from operator import itemgetter
 from typing import Literal
@@ -15,6 +15,7 @@ from app.services.processing_metrics import optional_round, percentage
 
 
 SLOStatus = Literal["healthy", "degraded", "critical"]
+PROCESSING_SLO_CHECK_INTERVAL_MINUTES = 15
 
 
 @dataclass(frozen=True)
@@ -304,4 +305,45 @@ def summarize_processing_slo_incidents(
                 violation_counts.items(), key=lambda item: (-item[1], item[0])
             )
         ],
+    }
+
+
+def summarize_processing_slo_coverage(
+    checks: Sequence[tuple[datetime, str]],
+    *,
+    window_started_at: datetime,
+    generated_at: datetime,
+) -> dict:
+    """Carry each evaluation forward from newest-first check results."""
+    interval = timedelta(minutes=PROCESSING_SLO_CHECK_INTERVAL_MINUTES)
+    next_checked_at = generated_at
+    observed_seconds = healthy_seconds = 0.0
+    for checked_at, status in checks:
+        start = max(checked_at, window_started_at)
+        end = min(checked_at + interval, next_checked_at)
+        seconds = max(0.0, (end - start).total_seconds())
+        observed_seconds += seconds
+        if status == "healthy":
+            healthy_seconds += seconds
+        next_checked_at = checked_at
+
+    window_seconds = (generated_at - window_started_at).total_seconds()
+    last_checked_at, last_status = checks[0] if checks else (None, None)
+    return {
+        "check_interval_minutes": PROCESSING_SLO_CHECK_INTERVAL_MINUTES,
+        "last_checked_at": last_checked_at,
+        "last_status": last_status,
+        "last_check_stale": (
+            generated_at >= last_checked_at + interval
+            if last_checked_at is not None
+            else None
+        ),
+        "observed_seconds": round(observed_seconds, 3),
+        "unknown_seconds": round(window_seconds - observed_seconds, 3),
+        "coverage_percent": percentage(observed_seconds, window_seconds),
+        "healthy_percent_of_observed": (
+            percentage(healthy_seconds, observed_seconds)
+            if observed_seconds
+            else None
+        ),
     }

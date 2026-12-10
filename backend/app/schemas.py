@@ -224,6 +224,18 @@ class ProcessingSLOViolationFrequencyResponse(BaseModel):
     incident_count: int
 
 
+class ProcessingSLOCoverageResponse(BaseModel):
+    """Coverage and freshness of periodic SLO evaluations."""
+    check_interval_minutes: int
+    last_checked_at: Optional[datetime] = None
+    last_status: Optional[Literal["healthy", "degraded", "critical"]] = None
+    last_check_stale: Optional[bool] = None
+    observed_seconds: float
+    unknown_seconds: float
+    coverage_percent: float
+    healthy_percent_of_observed: Optional[float] = None
+
+
 class ProcessingSLOIncidentAnalyticsResponse(BaseModel):
     """Reliability statistics derived from the recorded incident history."""
     window_days: int
@@ -237,6 +249,7 @@ class ProcessingSLOIncidentAnalyticsResponse(BaseModel):
     violation_seconds: float
     incident_free_percent: float
     top_violations: list[ProcessingSLOViolationFrequencyResponse]
+    coverage: ProcessingSLOCoverageResponse
 
 
 class ProcessingSLOIncidentEventResponse(BaseModel):

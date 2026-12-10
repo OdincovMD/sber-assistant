@@ -321,10 +321,16 @@ async def get_processing_slo_incident_analytics(
         window_started_at=window_started_at,
         generated_at=generated_at,
     )
+    coverage = await AsyncORM.get_processing_slo_coverage(
+        db,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+    )
     return ProcessingSLOIncidentAnalyticsResponse(
         window_days=window_days,
         window_started_at=window_started_at,
         generated_at=generated_at,
+        coverage=coverage,
         **analytics,
     )
 

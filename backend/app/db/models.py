@@ -221,6 +221,14 @@ class TransactionProcessingEvent(Base):
     occurred_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class ProcessingSLOCheck(Base):
+    """Successful periodic evaluation of processing SLO."""
+    __tablename__ = "processing_slo_checks"
+
+    checked_at = Column(DateTime(timezone=True), primary_key=True)
+    status = Column(String(20), nullable=False)
+
+
 class ProcessingSLOIncident(Base):
     """Persistent lifecycle of one continuous processing SLO incident."""
     __tablename__ = "processing_slo_incidents"

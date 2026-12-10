@@ -27,6 +27,7 @@ from app.db.models import (
     Transaction, WebhookEvent, TransactionProcessingEvent, TransactionType,
     AccountType, BillingPeriod, BudgetLimit,
     CreditPayment, UnallocatedCredit, InvestmentLot, InvestmentPrice, FundType,
+    ProcessingSLOCheck,
     ProcessingSLOIncident,
     ProcessingSLOIncidentEvent,
 )
@@ -41,7 +42,11 @@ from app.services.failure_classification import (
 from app.services.transaction_retry import prepare_transaction_for_retry
 from app.services.processing_events import record_processing_event
 from app.services.processing_metrics import optional_round, percentage
-from app.services.processing_slo import summarize_processing_slo_incidents
+from app.services.processing_slo import (
+    PROCESSING_SLO_CHECK_INTERVAL_MINUTES,
+    summarize_processing_slo_coverage,
+    summarize_processing_slo_incidents,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -834,6 +839,12 @@ class AsyncORM:
         """Persist one SLO observation and decide whether to notify."""
         # Serialize concurrent beat/manual invocations inside PostgreSQL too.
         await session.execute(select(func.pg_advisory_xact_lock(20261208)))
+        session.add(
+            ProcessingSLOCheck(
+                checked_at=observed_at,
+                status=evaluation["status"],
+            )
+        )
         open_result = await session.execute(
             select(ProcessingSLOIncident)
             .where(ProcessingSLOIncident.resolved_at.is_(None))
@@ -1094,6 +1105,35 @@ class AsyncORM:
         )
         return summarize_processing_slo_incidents(
             result.tuples(),
+            window_started_at=window_started_at,
+            generated_at=generated_at,
+        )
+
+    @classmethod
+    async def get_processing_slo_coverage(
+        cls,
+        session: AsyncSession,
+        *,
+        window_started_at: datetime,
+        generated_at: datetime,
+    ) -> dict:
+        """Read in-window checks and any result still valid at the start."""
+        check = ProcessingSLOCheck
+        query = (
+            select(check.checked_at, check.status)
+            .where(check.checked_at <= generated_at)
+            .order_by(check.checked_at.desc())
+        )
+        carry_in_since = window_started_at - timedelta(
+            minutes=PROCESSING_SLO_CHECK_INTERVAL_MINUTES
+        )
+        recent = await session.execute(query.where(check.checked_at > carry_in_since))
+        checks = recent.tuples().all()
+        if not checks:
+            latest = await session.execute(query.limit(1))
+            checks = latest.tuples().all()
+        return summarize_processing_slo_coverage(
+            checks,
             window_started_at=window_started_at,
             generated_at=generated_at,
         )

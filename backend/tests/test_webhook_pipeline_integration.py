@@ -18,6 +18,7 @@ if RUN_INTEGRATION_TESTS:
     from app.services.ollama_client import ollama_client
     from app.tasks.celery_worker import (
         QUEUE_RECOVERY_MAX_ATTEMPTS,
+        monitor_processing_slo,
         process_sms_task,
         recover_stale_transactions,
         retry_transient_failures,
@@ -56,6 +57,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             await connection.execute(
                 """
                 TRUNCATE TABLE
+                    processing_slo_checks,
                     processing_slo_incident_events,
                     processing_slo_incidents,
                     unallocated_credits,
@@ -1246,6 +1248,10 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(empty["incident_free_percent"], 100)
         self.assertIsNone(empty["mttr_seconds"])
         self.assertEqual(empty["top_violations"], [])
+        self.assertEqual(empty["coverage"]["coverage_percent"], 0)
+        self.assertIsNone(empty["coverage"]["last_checked_at"])
+        self.assertIsNone(empty["coverage"]["last_check_stale"])
+        self.assertIsNone(empty["coverage"]["healthy_percent_of_observed"])
         self.assertEqual(invalid_response.status_code, 422)
 
         self.assertEqual(weekly_response.status_code, 200)
@@ -1281,6 +1287,78 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             {"metric": "queue_publish_failures", "incident_count": 1},
             monthly["top_violations"],
         )
+
+    def test_slo_analytics_reports_monitoring_gaps_and_stale_checks(self):
+        now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+        start = now - timedelta(days=1)
+        endpoint = "/api/transactions/slo/incidents/analytics"
+        healthy_metrics = {
+            "completed_transactions": 1,
+            "rejected_transactions": 0,
+            "terminal_failed_transactions": 0,
+            "queue_publish_failures": 0,
+            "failure_events": 0,
+            "completion_rate_percent": 100.0,
+            "p95_processing_seconds": 1.0,
+        }
+        critical_metrics = {**healthy_metrics, "queue_publish_failures": 1}
+        last_checked_at = now - timedelta(minutes=6)
+        checks = [
+            (start - timedelta(minutes=5), healthy_metrics),
+            (start + timedelta(minutes=5), healthy_metrics),
+            (start + timedelta(minutes=10), critical_metrics),
+            (start + timedelta(minutes=40), healthy_metrics),
+            (last_checked_at, critical_metrics),
+        ]
+        redis_client = AsyncMock()
+        redis_client.set.return_value = True
+        redis_client.get.return_value = None
+
+        with (
+            patch("redis.asyncio.Redis.from_url", return_value=redis_client),
+            patch.object(settings, "vk_user_id", 0),
+            patch("app.tasks.celery_worker.datetime", wraps=datetime) as worker_clock,
+            patch.object(
+                AsyncORM,
+                "get_transaction_processing_metrics",
+                new_callable=AsyncMock,
+            ) as get_metrics,
+        ):
+            for checked_at, metrics in checks:
+                worker_clock.now.return_value = checked_at
+                get_metrics.return_value = metrics
+                monitor_processing_slo.run()
+
+        with (
+            patch("app.routers.transactions.datetime", wraps=datetime) as api_clock,
+            TestClient(app) as client,
+        ):
+            api_clock.now.return_value = now
+            response = client.get(endpoint, params={"window_days": 1})
+            api_clock.now.return_value = now + timedelta(days=2)
+            stale_response = client.get(endpoint, params={"window_days": 1})
+
+        self.assertEqual(response.status_code, 200)
+        coverage = response.json()["coverage"]
+        self.assertEqual(coverage["check_interval_minutes"], 15)
+        self.assertEqual(
+            datetime.fromisoformat(coverage["last_checked_at"]),
+            last_checked_at,
+        )
+        self.assertEqual(coverage["last_status"], "critical")
+        self.assertFalse(coverage["last_check_stale"])
+        self.assertEqual(coverage["observed_seconds"], 46 * 60)
+        self.assertEqual(coverage["unknown_seconds"], (24 * 60 - 46) * 60)
+        self.assertEqual(coverage["coverage_percent"], 3.19)
+        self.assertEqual(coverage["healthy_percent_of_observed"], 54.35)
+
+        self.assertEqual(stale_response.status_code, 200)
+        stale = stale_response.json()["coverage"]
+        self.assertEqual(stale["last_checked_at"], coverage["last_checked_at"])
+        self.assertTrue(stale["last_check_stale"])
+        self.assertEqual(stale["coverage_percent"], 0)
+        self.assertEqual(stale["unknown_seconds"], 86400)
+        self.assertIsNone(stale["healthy_percent_of_observed"])
 
     def test_webhook_worker_financial_logic_and_duplicate_delivery(self):
         with patch.object(process_sms_task, "delay") as delay:

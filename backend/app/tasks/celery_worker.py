@@ -30,6 +30,7 @@ from app.services.processing_health import get_queue_stale_minutes
 from app.services.transaction_retry import mark_retry_queue_failure
 from app.services.processing_events import record_processing_event
 from app.services.processing_slo import (
+    PROCESSING_SLO_CHECK_INTERVAL_MINUTES,
     build_processing_slo_message,
     evaluate_processing_slo,
     get_processing_slo_thresholds,
@@ -107,7 +108,7 @@ celery_app.conf.beat_schedule = {
     },
     "monitor-processing-slo": {
         "task": "app.tasks.celery_worker.monitor_processing_slo",
-        "schedule": crontab(minute="*/15"),
+        "schedule": crontab(minute=f"*/{PROCESSING_SLO_CHECK_INTERVAL_MINUTES}"),
     },
 }
 celery_app.conf.timezone = "Europe/Moscow"
