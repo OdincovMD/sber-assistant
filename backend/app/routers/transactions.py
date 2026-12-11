@@ -12,6 +12,7 @@ from app.db import AsyncORM
 from app.schemas import (
     AccountType,
     BulkTransactionRetryResponse,
+    ProcessingSLOGapHistoryResponse,
     ProcessingSLOIncidentAnalyticsResponse,
     ProcessingSLOIncidentEventHistoryResponse,
     ProcessingSLOIncidentEventResponse,
@@ -38,6 +39,8 @@ from app.services.processing_events import record_processing_event
 from app.services.processing_slo import (
     evaluate_processing_slo,
     get_processing_slo_thresholds,
+    list_processing_slo_gaps,
+    summarize_processing_slo_coverage,
 )
 
 
@@ -321,8 +324,13 @@ async def get_processing_slo_incident_analytics(
         window_started_at=window_started_at,
         generated_at=generated_at,
     )
-    coverage = await AsyncORM.get_processing_slo_coverage(
+    checks = await AsyncORM.get_processing_slo_checks(
         db,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+    )
+    coverage = summarize_processing_slo_coverage(
+        checks,
         window_started_at=window_started_at,
         generated_at=generated_at,
     )
@@ -332,6 +340,40 @@ async def get_processing_slo_incident_analytics(
         generated_at=generated_at,
         coverage=coverage,
         **analytics,
+    )
+
+
+@router.get(
+    "/transactions/slo/coverage/gaps",
+    response_model=ProcessingSLOGapHistoryResponse,
+)
+async def get_processing_slo_coverage_gaps(
+    window_days: int = Query(7, ge=1, le=30),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """История интервалов без актуальной проверки SLO."""
+    generated_at = datetime.now(timezone.utc)
+    window_started_at = generated_at - timedelta(days=window_days)
+    checks = await AsyncORM.get_processing_slo_checks(
+        db,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+    )
+    gaps = list_processing_slo_gaps(
+        checks,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+    )
+    return ProcessingSLOGapHistoryResponse(
+        window_days=window_days,
+        window_started_at=window_started_at,
+        generated_at=generated_at,
+        limit=limit,
+        offset=offset,
+        total=len(gaps),
+        items=gaps[offset : offset + limit],
     )
 
 

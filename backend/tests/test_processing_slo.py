@@ -1,5 +1,6 @@
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from app.services.processing_slo import (
@@ -8,6 +9,7 @@ from app.services.processing_slo import (
     build_processing_slo_message,
     evaluate_processing_slo,
     get_processing_slo_thresholds,
+    list_processing_slo_gaps,
 )
 
 
@@ -100,6 +102,22 @@ class ProcessingSLOTests(unittest.TestCase):
         self.assertIn("SLO ОБРАБОТКИ: CRITICAL", message)
         self.assertIn("Сбои публикации в очередь: 1", message)
         self.assertIn("GET /api/transactions/slo", message)
+
+    def test_exact_cadence_creates_no_gap_between_checks(self):
+        start = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+        first_check = start + timedelta(minutes=5)
+        second_check = first_check + timedelta(minutes=15)
+        gaps = list_processing_slo_gaps(
+            [(second_check, "critical"), (first_check, "healthy")],
+            window_started_at=start,
+            generated_at=second_check + timedelta(minutes=15),
+        )
+
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["started_at"], start)
+        self.assertEqual(gaps[0]["ended_at"], first_check)
+        self.assertEqual(gaps[0]["reason"], "no_check_history")
+        self.assertEqual(gaps[0]["duration_seconds"], 300)
 
 
 if __name__ == "__main__":

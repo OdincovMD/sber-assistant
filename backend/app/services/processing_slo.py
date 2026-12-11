@@ -347,3 +347,45 @@ def summarize_processing_slo_coverage(
             else None
         ),
     }
+
+
+def list_processing_slo_gaps(
+    checks: Sequence[tuple[datetime, str]],
+    *,
+    window_started_at: datetime,
+    generated_at: datetime,
+) -> list[dict]:
+    """Return uncovered periods, newest first, from newest-first checks."""
+    interval = timedelta(minutes=PROCESSING_SLO_CHECK_INTERVAL_MINUTES)
+    next_checked_at = None
+    gaps = []
+
+    def append_gap(
+        started_at: datetime,
+        ended_at: datetime | None,
+        previous_checked_at: datetime | None,
+    ) -> None:
+        end = ended_at or generated_at
+        if started_at < end:
+            gaps.append(
+                {
+                    "started_at": started_at,
+                    "ended_at": ended_at,
+                    "previous_checked_at": previous_checked_at,
+                    "reason": (
+                        "stale_check" if previous_checked_at else "no_check_history"
+                    ),
+                    "duration_seconds": round((end - started_at).total_seconds(), 3),
+                }
+            )
+
+    for checked_at, _ in checks:
+        append_gap(
+            max(checked_at + interval, window_started_at),
+            next_checked_at,
+            checked_at,
+        )
+        next_checked_at = checked_at
+
+    append_gap(window_started_at, next_checked_at, None)
+    return gaps

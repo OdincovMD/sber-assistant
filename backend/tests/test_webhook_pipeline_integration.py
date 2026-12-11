@@ -255,6 +255,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 missing_analytics_key = client.get(
                     "/api/transactions/slo/incidents/analytics"
                 )
+                missing_gaps_key = client.get("/api/transactions/slo/coverage/gaps")
                 wrong_key = client.get(
                     "/api/transactions",
                     headers={"X-API-Key": "wrong-secret"},
@@ -280,6 +281,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(missing_key.status_code, 401)
         self.assertEqual(missing_analytics_key.status_code, 401)
+        self.assertEqual(missing_gaps_key.status_code, 401)
         self.assertEqual(wrong_key.status_code, 401)
         self.assertEqual(wrong_key.headers["www-authenticate"], "ApiKey")
         self.assertEqual(authorized.status_code, 200)
@@ -1292,6 +1294,17 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
         start = now - timedelta(days=1)
         endpoint = "/api/transactions/slo/incidents/analytics"
+        gaps_endpoint = "/api/transactions/slo/coverage/gaps"
+        with TestClient(app) as client:
+            empty_history = client.get(gaps_endpoint, params={"window_days": 1})
+        self.assertEqual(empty_history.status_code, 200)
+        self.assertEqual(empty_history.json()["total"], 1)
+        empty_gap = empty_history.json()["items"][0]
+        self.assertEqual(empty_gap["reason"], "no_check_history")
+        self.assertIsNone(empty_gap["ended_at"])
+        self.assertIsNone(empty_gap["previous_checked_at"])
+        self.assertEqual(empty_gap["duration_seconds"], 86400)
+
         healthy_metrics = {
             "completed_transactions": 1,
             "rejected_transactions": 0,
@@ -1335,8 +1348,13 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         ):
             api_clock.now.return_value = now
             response = client.get(endpoint, params={"window_days": 1})
+            history = client.get(gaps_endpoint, params={"window_days": 1})
+            page = client.get(
+                gaps_endpoint, params={"window_days": 1, "limit": 1, "offset": 1}
+            )
             api_clock.now.return_value = now + timedelta(days=2)
             stale_response = client.get(endpoint, params={"window_days": 1})
+            stale_history = client.get(gaps_endpoint, params={"window_days": 1})
 
         self.assertEqual(response.status_code, 200)
         coverage = response.json()["coverage"]
@@ -1352,6 +1370,26 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(coverage["coverage_percent"], 3.19)
         self.assertEqual(coverage["healthy_percent_of_observed"], 54.35)
 
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.json()["total"], 2)
+        newest, older = history.json()["items"]
+        self.assertEqual(datetime.fromisoformat(newest["ended_at"]), last_checked_at)
+        self.assertEqual(
+            datetime.fromisoformat(older["started_at"]), start + timedelta(minutes=25)
+        )
+        self.assertEqual(
+            datetime.fromisoformat(older["ended_at"]), start + timedelta(minutes=40)
+        )
+        self.assertEqual(older["reason"], "stale_check")
+        self.assertEqual(older["duration_seconds"], 15 * 60)
+        self.assertEqual(
+            newest["duration_seconds"] + older["duration_seconds"],
+            coverage["unknown_seconds"],
+        )
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.json()["items"], [older])
+        self.assertEqual(page.json()["total"], 2)
+
         self.assertEqual(stale_response.status_code, 200)
         stale = stale_response.json()["coverage"]
         self.assertEqual(stale["last_checked_at"], coverage["last_checked_at"])
@@ -1359,6 +1397,18 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(stale["coverage_percent"], 0)
         self.assertEqual(stale["unknown_seconds"], 86400)
         self.assertIsNone(stale["healthy_percent_of_observed"])
+        self.assertEqual(stale_history.status_code, 200)
+        self.assertEqual(stale_history.json()["total"], 1)
+        ongoing = stale_history.json()["items"][0]
+        self.assertEqual(
+            datetime.fromisoformat(ongoing["started_at"]), now + timedelta(days=1)
+        )
+        self.assertEqual(
+            datetime.fromisoformat(ongoing["previous_checked_at"]), last_checked_at
+        )
+        self.assertIsNone(ongoing["ended_at"])
+        self.assertEqual(ongoing["reason"], "stale_check")
+        self.assertEqual(ongoing["duration_seconds"], stale["unknown_seconds"])
 
     def test_webhook_worker_financial_logic_and_duplicate_delivery(self):
         with patch.object(process_sms_task, "delay") as delay:

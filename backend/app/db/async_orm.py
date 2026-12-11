@@ -11,7 +11,7 @@ AsyncORM — единый класс для всех взаимодействи�
 import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Optional
+from typing import Optional, Sequence
 
 from sqlalchemy import and_, exists, or_, select, func
 from sqlalchemy.orm import aliased
@@ -42,11 +42,7 @@ from app.services.failure_classification import (
 from app.services.transaction_retry import prepare_transaction_for_retry
 from app.services.processing_events import record_processing_event
 from app.services.processing_metrics import optional_round, percentage
-from app.services.processing_slo import (
-    PROCESSING_SLO_CHECK_INTERVAL_MINUTES,
-    summarize_processing_slo_coverage,
-    summarize_processing_slo_incidents,
-)
+from app.services.processing_slo import summarize_processing_slo_incidents
 
 logger = logging.getLogger(__name__)
 
@@ -1110,33 +1106,33 @@ class AsyncORM:
         )
 
     @classmethod
-    async def get_processing_slo_coverage(
+    async def get_processing_slo_checks(
         cls,
         session: AsyncSession,
         *,
         window_started_at: datetime,
         generated_at: datetime,
-    ) -> dict:
-        """Read in-window checks and any result still valid at the start."""
+    ) -> Sequence[tuple[datetime, str]]:
+        """Return in-window checks and the last earlier check, newest first."""
         check = ProcessingSLOCheck
+        previous_check_time = (
+            select(func.max(check.checked_at))
+            .where(check.checked_at < window_started_at)
+            .correlate(None)
+            .scalar_subquery()
+        )
         query = (
             select(check.checked_at, check.status)
-            .where(check.checked_at <= generated_at)
+            .where(
+                check.checked_at >= func.coalesce(
+                    previous_check_time, window_started_at
+                ),
+                check.checked_at <= generated_at,
+            )
             .order_by(check.checked_at.desc())
         )
-        carry_in_since = window_started_at - timedelta(
-            minutes=PROCESSING_SLO_CHECK_INTERVAL_MINUTES
-        )
-        recent = await session.execute(query.where(check.checked_at > carry_in_since))
-        checks = recent.tuples().all()
-        if not checks:
-            latest = await session.execute(query.limit(1))
-            checks = latest.tuples().all()
-        return summarize_processing_slo_coverage(
-            checks,
-            window_started_at=window_started_at,
-            generated_at=generated_at,
-        )
+        result = await session.execute(query)
+        return result.tuples().all()
 
     @classmethod
     async def get_processing_slo_incident_events(

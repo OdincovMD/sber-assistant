@@ -236,6 +236,26 @@ class ProcessingSLOCoverageResponse(BaseModel):
     healthy_percent_of_observed: Optional[float] = None
 
 
+class ProcessingSLOGapResponse(BaseModel):
+    """Unobserved period inside the requested window."""
+    started_at: datetime
+    ended_at: Optional[datetime] = None
+    previous_checked_at: Optional[datetime] = None
+    reason: Literal["no_check_history", "stale_check"]
+    duration_seconds: float
+
+
+class ProcessingSLOGapHistoryResponse(BaseModel):
+    """Paginated uncovered periods, newest first."""
+    window_days: int
+    window_started_at: datetime
+    generated_at: datetime
+    limit: int
+    offset: int
+    total: int
+    items: list[ProcessingSLOGapResponse]
+
+
 class ProcessingSLOIncidentAnalyticsResponse(BaseModel):
     """Reliability statistics derived from the recorded incident history."""
     window_days: int
