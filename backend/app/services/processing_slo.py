@@ -16,6 +16,9 @@ from app.services.processing_metrics import optional_round, percentage
 
 SLOStatus = Literal["healthy", "degraded", "critical"]
 PROCESSING_SLO_CHECK_INTERVAL_MINUTES = 15
+PROCESSING_SLO_PROBE_STALE_AFTER_SECONDS = (
+    PROCESSING_SLO_CHECK_INTERVAL_MINUTES + 5
+) * 60
 
 
 @dataclass(frozen=True)

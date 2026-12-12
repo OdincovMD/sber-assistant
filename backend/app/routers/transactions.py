@@ -5,13 +5,14 @@ from datetime import date
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import AsyncORM
 from app.schemas import (
     AccountType,
     BulkTransactionRetryResponse,
+    ProcessingSLOFreshnessResponse,
     ProcessingSLOGapHistoryResponse,
     ProcessingSLOIncidentAnalyticsResponse,
     ProcessingSLOIncidentEventHistoryResponse,
@@ -37,6 +38,7 @@ from app.services.transaction_retry import (
 )
 from app.services.processing_events import record_processing_event
 from app.services.processing_slo import (
+    PROCESSING_SLO_PROBE_STALE_AFTER_SECONDS,
     evaluate_processing_slo,
     get_processing_slo_thresholds,
     list_processing_slo_gaps,
@@ -340,6 +342,41 @@ async def get_processing_slo_incident_analytics(
         generated_at=generated_at,
         coverage=coverage,
         **analytics,
+    )
+
+
+@router.get(
+    "/transactions/slo/coverage/freshness",
+    response_model=ProcessingSLOFreshnessResponse,
+    responses={503: {"model": ProcessingSLOFreshnessResponse}},
+)
+async def get_processing_slo_freshness(
+    response: Response,
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Проверить, когда прошла последняя периодическая проверка SLO."""
+    generated_at = datetime.now(timezone.utc)
+    last_check = await AsyncORM.get_latest_processing_slo_check(
+        db, as_of=generated_at
+    )
+    stale_after = PROCESSING_SLO_PROBE_STALE_AFTER_SECONDS
+    age_seconds = None
+    freshness: Literal["fresh", "stale", "no_checks"] = "no_checks"
+    if last_check is not None:
+        age_seconds = (generated_at - last_check.checked_at).total_seconds()
+        freshness = "stale" if age_seconds >= stale_after else "fresh"
+
+    response.headers["Cache-Control"] = "no-store"
+    if freshness != "fresh":
+        response.status_code = 503
+
+    return ProcessingSLOFreshnessResponse(
+        status=freshness,
+        generated_at=generated_at,
+        stale_after_seconds=stale_after,
+        last_checked_at=last_check.checked_at if last_check else None,
+        last_slo_status=last_check.status if last_check else None,
+        age_seconds=age_seconds,
     )
 
 

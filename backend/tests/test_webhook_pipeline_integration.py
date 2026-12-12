@@ -256,6 +256,9 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                     "/api/transactions/slo/incidents/analytics"
                 )
                 missing_gaps_key = client.get("/api/transactions/slo/coverage/gaps")
+                missing_freshness_key = client.get(
+                    "/api/transactions/slo/coverage/freshness"
+                )
                 wrong_key = client.get(
                     "/api/transactions",
                     headers={"X-API-Key": "wrong-secret"},
@@ -282,6 +285,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(missing_key.status_code, 401)
         self.assertEqual(missing_analytics_key.status_code, 401)
         self.assertEqual(missing_gaps_key.status_code, 401)
+        self.assertEqual(missing_freshness_key.status_code, 401)
         self.assertEqual(wrong_key.status_code, 401)
         self.assertEqual(wrong_key.headers["www-authenticate"], "ApiKey")
         self.assertEqual(authorized.status_code, 200)
@@ -1295,8 +1299,14 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         start = now - timedelta(days=1)
         endpoint = "/api/transactions/slo/incidents/analytics"
         gaps_endpoint = "/api/transactions/slo/coverage/gaps"
+        freshness_endpoint = "/api/transactions/slo/coverage/freshness"
         with TestClient(app) as client:
             empty_history = client.get(gaps_endpoint, params={"window_days": 1})
+            empty_freshness = client.get(freshness_endpoint)
+        self.assertEqual(empty_freshness.status_code, 503)
+        self.assertEqual(empty_freshness.json()["status"], "no_checks")
+        self.assertIsNone(empty_freshness.json()["last_checked_at"])
+        self.assertIsNone(empty_freshness.json()["age_seconds"])
         self.assertEqual(empty_history.status_code, 200)
         self.assertEqual(empty_history.json()["total"], 1)
         empty_gap = empty_history.json()["items"][0]
@@ -1349,9 +1359,14 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             api_clock.now.return_value = now
             response = client.get(endpoint, params={"window_days": 1})
             history = client.get(gaps_endpoint, params={"window_days": 1})
+            fresh = client.get(freshness_endpoint)
             page = client.get(
                 gaps_endpoint, params={"window_days": 1, "limit": 1, "offset": 1}
             )
+            api_clock.now.return_value = last_checked_at + timedelta(minutes=19)
+            within_grace = client.get(freshness_endpoint)
+            api_clock.now.return_value = last_checked_at + timedelta(minutes=20)
+            expired = client.get(freshness_endpoint)
             api_clock.now.return_value = now + timedelta(days=2)
             stale_response = client.get(endpoint, params={"window_days": 1})
             stale_history = client.get(gaps_endpoint, params={"window_days": 1})
@@ -1369,6 +1384,21 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(coverage["unknown_seconds"], (24 * 60 - 46) * 60)
         self.assertEqual(coverage["coverage_percent"], 3.19)
         self.assertEqual(coverage["healthy_percent_of_observed"], 54.35)
+
+        self.assertEqual(fresh.status_code, 200)
+        self.assertEqual(fresh.headers["cache-control"], "no-store")
+        self.assertEqual(fresh.json()["status"], "fresh")
+        self.assertEqual(fresh.json()["last_slo_status"], "critical")
+        self.assertEqual(fresh.json()["age_seconds"], 360)
+        self.assertEqual(
+            datetime.fromisoformat(fresh.json()["last_checked_at"]), last_checked_at
+        )
+        self.assertEqual(within_grace.status_code, 200)
+        self.assertEqual(expired.status_code, 503)
+        self.assertEqual(expired.headers["cache-control"], "no-store")
+        self.assertEqual(expired.json()["status"], "stale")
+        self.assertEqual(expired.json()["age_seconds"], 1200)
+        self.assertEqual(expired.json()["stale_after_seconds"], 1200)
 
         self.assertEqual(history.status_code, 200)
         self.assertEqual(history.json()["total"], 2)

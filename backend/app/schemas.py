@@ -224,6 +224,16 @@ class ProcessingSLOViolationFrequencyResponse(BaseModel):
     incident_count: int
 
 
+class ProcessingSLOFreshnessResponse(BaseModel):
+    """Freshness of the latest periodic SLO evaluation."""
+    status: Literal["fresh", "stale", "no_checks"]
+    generated_at: datetime
+    stale_after_seconds: int
+    last_checked_at: datetime | None = None
+    last_slo_status: Literal["healthy", "degraded", "critical"] | None = None
+    age_seconds: float | None = None
+
+
 class ProcessingSLOCoverageResponse(BaseModel):
     """Coverage and freshness of periodic SLO evaluations."""
     check_interval_minutes: int

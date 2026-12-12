@@ -20,6 +20,7 @@
 | **GET** | `/api/transactions/slo/incidents` | Постоянная история SLO-инцидентов и восстановлений |
 | **GET** | `/api/transactions/slo/incidents/analytics` | Статистика инцидентов и восстановления за выбранное окно |
 | **GET** | `/api/transactions/slo/coverage/gaps` | История интервалов без актуальной проверки SLO |
+| **GET** | `/api/transactions/slo/coverage/freshness` | Проверка свежести SLO-мониторинга для внешнего наблюдения |
 | **GET** | `/api/transactions/slo/incidents/{id}/events` | Append-only хронология изменений SLO-инцидента |
 | **GET** | `/api/finance/summary` | Полная финансовая сводка |
 | **GET** | `/api/finance/limit` | Доступный кредитный лимит |

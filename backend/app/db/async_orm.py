@@ -1106,6 +1106,23 @@ class AsyncORM:
         )
 
     @classmethod
+    async def get_latest_processing_slo_check(
+        cls,
+        session: AsyncSession,
+        *,
+        as_of: datetime,
+    ) -> ProcessingSLOCheck | None:
+        """Return the newest committed check at or before the snapshot time."""
+        check = ProcessingSLOCheck
+        result = await session.execute(
+            select(check)
+            .where(check.checked_at <= as_of)
+            .order_by(check.checked_at.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    @classmethod
     async def get_processing_slo_checks(
         cls,
         session: AsyncSession,
