@@ -1,0 +1,17 @@
+[Unit]
+Description=Check Sber Assistant SLO monitoring freshness
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+EnvironmentFile=/etc/sber-assistant/slo-probe.env
+ExecStart=/usr/bin/python3 /usr/local/lib/sber-assistant/check_slo_freshness.py --base-url ${SLO_BASE_URL}
+TimeoutStartSec=20s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal

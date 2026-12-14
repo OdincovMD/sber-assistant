@@ -86,6 +86,42 @@ python3 backend/scripts/check_slo_freshness.py --base-url https://assistant.exam
 авторизации, недоступность API и неожиданный ответ. Таймаут сокета по умолчанию
 составляет 5 секунд и задаётся через `--timeout`.
 
+### Периодическая проверка с отдельного хоста
+
+Шаблоны в `deploy/systemd/` запускают проверку каждые пять минут. Для установки
+на Linux-хосте с systemd и Python 3.11 выполни из корня репозитория:
+
+```bash
+sudo install -D -m 0644 backend/scripts/check_slo_freshness.py \
+  /usr/local/lib/sber-assistant/check_slo_freshness.py
+sudo install -m 0644 deploy/systemd/sber-slo-freshness.{service,timer} /etc/systemd/system/
+sudo install -d -m 0755 /etc/sber-assistant
+sudo touch /etc/sber-assistant/slo-probe.env
+sudo chmod 0600 /etc/sber-assistant/slo-probe.env
+sudoedit /etc/sber-assistant/slo-probe.env
+```
+
+В файле укажи адрес своего API и, если включена авторизация, ключ.
+
+```ini
+SLO_BASE_URL=https://assistant.example
+API_KEY=replace_with_your_key
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now sber-slo-freshness.timer
+sudo systemctl start sber-slo-freshness.service
+systemctl list-timers sber-slo-freshness.timer
+sudo journalctl -u sber-slo-freshness.service -n 20 --no-pager
+```
+
+Успешная проверка записывает в журнал `fresh`. При `stale`, `no_checks` или
+`probe_error` systemd помечает конкретный запуск как неуспешный и повторяет
+проверку по расписанию таймера. Ошибки остаются в журнале этого хоста.
+
+## Оценка SLO
+
 Статус становится `critical`, если превышен допустимый уровень окончательных
 ошибок или сбоев публикации в очередь. Низкий completion rate, большое число
 событий ошибок или высокий p95 переводят статус в `degraded`. Проверка

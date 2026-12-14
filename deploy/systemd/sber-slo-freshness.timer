@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Sber Assistant SLO monitoring every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 UTC
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
