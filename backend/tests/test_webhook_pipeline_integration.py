@@ -905,6 +905,48 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(failed_summary["non_retryable_failed"], 0)
         self.assertEqual(failed_summary["unnotified_failures"], 1)
 
+    def test_repayment_preview_is_read_only_and_matches_payment(self):
+        self._deliver_and_process(
+            self.sms_text, self.idempotency_key, self._parsed_purchase()
+        )
+        self._deliver_and_process(
+            "02.11.2026 12:00 Покупка 1000 руб. SECOND SHOP",
+            "preview-purchase-2",
+            self._parsed_purchase_for("1000.00", "SECOND SHOP"),
+        )
+        path = "/api/finance/repayment-preview"
+        with patch.dict(os.environ, {"API_KEY": "preview-test"}), TestClient(app) as client:
+            self.assertEqual(client.post(path, json={"amount": "2000"}).status_code, 401)
+            client.headers["X-API-Key"] = "preview-test"
+            self.assertEqual(client.post(path, json={"amount": "0.001"}).status_code, 422)
+            before = client.get("/api/finance/limit").json()
+            response = client.post(path, json={"amount": "2000.00"})
+            self.assertEqual(response.status_code, 200)
+            preview = response.json()
+            self.assertEqual(preview["total_before"], "2500.00")
+            self.assertEqual(preview["total_after"], "500.00")
+            self.assertEqual(preview["next_deadline"], "2027-02-28")
+            self.assertEqual(
+                [p["allocated"] for p in preview["periods"]], ["1500.00", "500.00"]
+            )
+            extra = client.post(path, json={"amount": "2600.01"}).json()
+            self.assertEqual(extra["unallocated"], "100.01")
+            self.assertEqual(client.get("/api/finance/limit").json(), before)
+
+        self._deliver_and_process(
+            "03.11.2026 09:00 Пополнение кредитной карты 2000 руб.",
+            "preview-real-payment",
+            self._parsed_payment(),
+        )
+        with TestClient(app) as client:
+            periods = client.get("/api/finance/periods").json()
+            remaining = client.post(path, json={"amount": "500"}).json()
+        self.assertEqual(len(periods), 1)
+        self.assertEqual(periods[0]["grace_deadline"], preview["next_deadline"])
+        self.assertEqual(periods[0]["outstanding"], float(preview["total_after"]))
+        self.assertEqual(remaining["total_before"], preview["total_after"])
+        self.assertIsNone(remaining["next_deadline"])
+
     def test_payment_before_purchase_is_carried_forward(self):
         self._deliver_and_process(
             "01.11.2026 09:00 Пополнение кредитной карты 2000 руб.",

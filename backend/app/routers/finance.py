@@ -6,6 +6,7 @@
 - GET /api/finance/limit — доступный кредитный лимит
 - GET /api/finance/bonus — статус бонусного порога
 - GET /api/finance/periods — список открытых периодов
+- POST /api/finance/repayment-preview — расчёт распределения платежа
 """
 
 import logging
@@ -16,7 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import AsyncORM
 from app.config import get_settings
 from app.services.credit_logic import CreditCardService
-from app.schemas import FinancialSummaryResponse
+from app.services.repayment_preview import build_repayment_preview
+from app.schemas import (
+    FinancialSummaryResponse,
+    RepaymentPreviewRequest,
+    RepaymentPreviewResponse,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/finance", tags=["finance"])
@@ -55,6 +61,15 @@ async def get_bonus(db: AsyncSession = Depends(AsyncORM.get_db)):
 async def get_grace_alerts(db: AsyncSession = Depends(AsyncORM.get_db)):
     """Предупреждения о ближайших и просроченных платежах по кредитке."""
     return await CreditCardService.get_grace_deadline_alerts(db)
+
+
+@router.post("/repayment-preview", response_model=RepaymentPreviewResponse)
+async def preview_repayment(
+    request: RepaymentPreviewRequest, db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Показать распределение платежа по срокам без изменения долга и аванса."""
+    balances = await AsyncORM.get_billing_period_balances(db)
+    return build_repayment_preview(request.amount, balances)
 
 
 @router.get("/periods")

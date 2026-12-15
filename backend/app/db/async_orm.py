@@ -43,6 +43,7 @@ from app.services.transaction_retry import prepare_transaction_for_retry
 from app.services.processing_events import record_processing_event
 from app.services.processing_metrics import optional_round, percentage
 from app.services.processing_slo import summarize_processing_slo_incidents
+from app.services.repayment_preview import PeriodBalance
 
 logger = logging.getLogger(__name__)
 
@@ -1304,13 +1305,32 @@ class AsyncORM:
         return result.scalar_one_or_none()
 
     @classmethod
+    async def get_billing_period_balances(
+        cls, session: AsyncSession
+    ) -> list[PeriodBalance]:
+        """Read spending and repayments in one snapshot without updating is_closed."""
+        result = await session.execute(
+            select(
+                BillingPeriod.id,
+                BillingPeriod.month,
+                BillingPeriod.grace_deadline,
+                BillingPeriod.total_spent,
+                func.coalesce(func.sum(CreditPayment.amount), 0),
+            )
+            .select_from(BillingPeriod)
+            .outerjoin(CreditPayment, CreditPayment.billing_period_id == BillingPeriod.id)
+            .group_by(BillingPeriod.id)
+        )
+        return [PeriodBalance(*row) for row in result]
+
+    @classmethod
     async def get_open_billing_periods(
         cls, session: AsyncSession
     ) -> list[BillingPeriod]:
         """Получить периоды с долгом, попутно исправив устаревшие флаги."""
         result = await session.execute(
             select(BillingPeriod)
-            .order_by(BillingPeriod.grace_deadline.asc())
+            .order_by(BillingPeriod.grace_deadline.asc(), BillingPeriod.id.asc())
         )
         periods = list(result.scalars().all())
         open_periods = []

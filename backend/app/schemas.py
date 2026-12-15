@@ -345,6 +345,31 @@ class ReadinessResponse(BaseModel):
 
 # ─── Finance ──────────────────────────────────────────────────
 
+class RepaymentPreviewRequest(BaseModel):
+    """Сумма предполагаемого пополнения кредитной карты в рублях."""
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class RepaymentPeriodPreview(BaseModel):
+    period_id: int
+    month: str
+    grace_deadline: date
+    outstanding_before: Decimal
+    allocated: Decimal
+    outstanding_after: Decimal
+
+
+class RepaymentPreviewResponse(BaseModel):
+    """Распределение предполагаемого платежа без записи в базу."""
+    amount: Decimal
+    total_before: Decimal
+    allocated: Decimal
+    unallocated: Decimal
+    total_after: Decimal
+    next_deadline: date | None
+    periods: list[RepaymentPeriodPreview]
+
+
 class BonusStatusResponse(BaseModel):
     """Статус бонусного порога трат."""
     month: str
