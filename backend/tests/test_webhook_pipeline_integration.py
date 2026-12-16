@@ -915,8 +915,10 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             self._parsed_purchase_for("1000.00", "SECOND SHOP"),
         )
         path = "/api/finance/repayment-preview"
+        calendar_path = "/api/finance/repayment-calendar"
         with patch.dict(os.environ, {"API_KEY": "preview-test"}), TestClient(app) as client:
             self.assertEqual(client.post(path, json={"amount": "2000"}).status_code, 401)
+            self.assertEqual(client.get(calendar_path).status_code, 401)
             client.headers["X-API-Key"] = "preview-test"
             self.assertEqual(client.post(path, json={"amount": "0.001"}).status_code, 422)
             before = client.get("/api/finance/limit").json()
@@ -931,6 +933,21 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             )
             extra = client.post(path, json={"amount": "2600.01"}).json()
             self.assertEqual(extra["unallocated"], "100.01")
+            with patch("app.routers.finance.datetime") as clock:
+                clock.now.return_value = datetime(2027, 2, 1)
+                calendar = client.get(calendar_path)
+            self.assertEqual(calendar.status_code, 200)
+            self.assertEqual(calendar.json(), {
+                "as_of": "2027-02-01",
+                "total_outstanding": "2500.00",
+                "overdue_amount": "1500.00",
+                "next_deadline": "2027-02-28",
+                "months": [{
+                    "month": "2027-02",
+                    "amount_due": "1000.00",
+                    "cumulative_due": "2500.00",
+                }],
+            })
             self.assertEqual(client.get("/api/finance/limit").json(), before)
 
         self._deliver_and_process(

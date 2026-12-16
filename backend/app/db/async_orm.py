@@ -33,6 +33,7 @@ from app.db.models import (
 )
 from app.services.billing_period_state import (
     BillingPeriodState,
+    PeriodBalance,
     calculate_billing_period_state,
 )
 from app.services.failure_classification import (
@@ -43,7 +44,6 @@ from app.services.transaction_retry import prepare_transaction_for_retry
 from app.services.processing_events import record_processing_event
 from app.services.processing_metrics import optional_round, percentage
 from app.services.processing_slo import summarize_processing_slo_incidents
-from app.services.repayment_preview import PeriodBalance
 
 logger = logging.getLogger(__name__)
 

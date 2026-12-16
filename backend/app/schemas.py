@@ -370,6 +370,20 @@ class RepaymentPreviewResponse(BaseModel):
     periods: list[RepaymentPeriodPreview]
 
 
+class RepaymentCalendarMonth(BaseModel):
+    month: str
+    amount_due: Decimal
+    cumulative_due: Decimal
+
+
+class RepaymentCalendarResponse(BaseModel):
+    as_of: date
+    total_outstanding: Decimal
+    overdue_amount: Decimal
+    next_deadline: date | None
+    months: list[RepaymentCalendarMonth]
+
+
 class BonusStatusResponse(BaseModel):
     """Статус бонусного порога трат."""
     month: str

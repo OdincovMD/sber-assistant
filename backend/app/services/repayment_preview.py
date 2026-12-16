@@ -1,22 +1,11 @@
 """Read-only projection of a credit card repayment."""
 
-from dataclasses import dataclass
-from datetime import date
 from decimal import Decimal
 from typing import Iterable
 
 from app.schemas import RepaymentPeriodPreview, RepaymentPreviewResponse
-from app.services.billing_period_state import calculate_billing_period_state
+from app.services.billing_period_state import PeriodBalance, iter_unpaid_periods
 from app.services.payment_allocation import allocate_payment_fifo
-
-
-@dataclass(frozen=True)
-class PeriodBalance:
-    period_id: int
-    month: date
-    grace_deadline: date
-    total_spent: Decimal | None
-    total_paid: Decimal
 
 
 def build_repayment_preview(
@@ -25,11 +14,7 @@ def build_repayment_preview(
     """Use actual balances even if a stored period closure flag is stale."""
     zero = Decimal("0.00")
     amount = amount.quantize(zero)
-    debts = []
-    for period in sorted(balances, key=lambda p: (p.grace_deadline, p.period_id)):
-        state = calculate_billing_period_state(period.total_spent, period.total_paid)
-        if not state.is_closed:
-            debts.append((period, state.outstanding))
+    debts = list(iter_unpaid_periods(balances))
 
     allocations, remainder = allocate_payment_fifo(
         amount, ((period.period_id, debt) for period, debt in debts)

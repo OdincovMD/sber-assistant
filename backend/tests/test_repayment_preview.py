@@ -3,7 +3,8 @@ from datetime import date
 from decimal import Decimal
 
 from app.schemas import RepaymentPreviewRequest
-from app.services.repayment_preview import PeriodBalance, build_repayment_preview
+from app.services.billing_period_state import PeriodBalance
+from app.services.repayment_preview import build_repayment_preview
 
 
 class RepaymentPreviewTests(unittest.TestCase):
