@@ -384,6 +384,23 @@ class RepaymentCalendarResponse(BaseModel):
     months: list[RepaymentCalendarMonth]
 
 
+class RepaymentCoverageMonth(RepaymentCalendarMonth):
+    shortfall: Decimal | None
+    status: Literal["covered", "shortfall", "unknown"]
+
+
+class RepaymentCoverageResponse(BaseModel):
+    as_of: date
+    available_funds: Decimal | None
+    total_outstanding: Decimal
+    overdue_amount: Decimal
+    overdue_shortfall: Decimal | None
+    total_shortfall: Decimal | None
+    status: Literal["covered", "shortfall", "unknown"]
+    next_deadline: date | None
+    months: list[RepaymentCoverageMonth]
+
+
 class BonusStatusResponse(BaseModel):
     """Статус бонусного порога трат."""
     month: str
