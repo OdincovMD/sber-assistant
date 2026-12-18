@@ -9,7 +9,7 @@ InvestmentService — бизнес-логика инвестиционного �
 """
 
 import logging
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings, INVESTMENT_FUNDS, get_current_rate
 from app.db import AsyncORM
 from app.db.models import InvestmentLot, FundType
+from app.services.billing_period_state import iter_unpaid_periods
+from app.services.transaction_datetime import MOSCOW_TIMEZONE
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -231,7 +233,7 @@ class InvestmentService:
         """
         lots           = await AsyncORM.get_active_lots(session)
         prices         = await AsyncORM.get_latest_prices_all(session)
-        open_periods   = await AsyncORM.get_open_billing_periods(session)
+        balances = await AsyncORM.get_billing_period_balances(session)
 
         # Считаем ликвидность по тирам
         t1_value  = Decimal("0")  # БПИФ (T+1)
@@ -248,16 +250,19 @@ class InvestmentService:
             else:
                 t4_value += value
 
-        # Ближайший grace period
-        nearest_period   = open_periods[0] if open_periods else None
-        grace_needed     = Decimal("0")
-        grace_deadline   = None
-        days_to_deadline = None
+        grace_needed = Decimal("0")
+        grace_deadline = None
+        for period, outstanding in iter_unpaid_periods(balances):
+            if grace_deadline is None:
+                grace_deadline = period.grace_deadline
+            if period.grace_deadline != grace_deadline:
+                break
+            grace_needed += outstanding
 
-        if nearest_period:
-            grace_needed     = nearest_period.total_spent or Decimal("0")
-            grace_deadline   = nearest_period.grace_deadline
-            days_to_deadline = (grace_deadline - date.today()).days
+        days_to_deadline = None
+        if grace_deadline is not None:
+            today = datetime.now(MOSCOW_TIMEZONE).date()
+            days_to_deadline = (grace_deadline - today).days
 
         # Рекомендация
         recommendation = cls._liquidity_recommendation(

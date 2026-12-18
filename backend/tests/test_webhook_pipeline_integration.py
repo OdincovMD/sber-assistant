@@ -958,6 +958,22 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         with TestClient(app) as client:
             periods = client.get("/api/finance/periods").json()
             remaining = client.post(path, json={"amount": "500"}).json()
+            # The portfolio covers the remaining 500, but not the original 1000.
+            with (
+                patch.object(AsyncORM, "get_active_lots", return_value=[
+                    MagicMock(ticker="SBMM", quantity=Decimal("5"))
+                ]),
+                patch.object(AsyncORM, "get_latest_prices_all", return_value={
+                    "SBMM": MagicMock(price=Decimal("100"))
+                }),
+            ):
+                liquidity_response = client.get("/api/investment/liquidation")
+            self.assertEqual(liquidity_response.status_code, 200)
+            liquidity = liquidity_response.json()
+            self.assertEqual(liquidity["grace_needed"], float(preview["total_after"]))
+            self.assertEqual(liquidity["grace_deadline"], preview["next_deadline"])
+            self.assertTrue(liquidity["can_cover_t1"])
+            self.assertTrue(liquidity["can_cover_total"])
         self.assertEqual(len(periods), 1)
         self.assertEqual(periods[0]["grace_deadline"], preview["next_deadline"])
         self.assertEqual(periods[0]["outstanding"], float(preview["total_after"]))
@@ -973,7 +989,11 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
 
         with TestClient(app) as client:
             advance_limit = client.get("/api/finance/limit").json()
+            liquidity = client.get("/api/investment/liquidation").json()
 
+        self.assertEqual(liquidity["grace_needed"], 0)
+        self.assertIsNone(liquidity["grace_deadline"])
+        self.assertIsNone(liquidity["days_to_deadline"])
         self.assertEqual(advance_limit["total_unpaid"], 0.0)
         self.assertEqual(advance_limit["unallocated_credit"], 2000.0)
         self.assertEqual(advance_limit["available_limit"], 152000.0)

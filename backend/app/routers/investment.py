@@ -77,7 +77,9 @@ async def get_ldv_calendar(session: AsyncSession = Depends(AsyncORM.get_db)):
 @router.get("/liquidation", summary="Ликвидность портфеля для погашения grace period")
 async def get_liquidation(session: AsyncSession = Depends(AsyncORM.get_db)):
     """
-    Анализ: хватит ли ликвидных активов для погашения ближайшего grace period.
+    Сравнивает ликвидные активы с остатком долга по самому раннему
+    непогашенному сроку, включая просроченный. Поле `grace_needed` учитывает
+    частичные погашения. Дни до срока считаются по московской дате.
 
     - T+1: биржевые БПИФ (SBGB, SBGD, SBFR, SBMM) — деньги на след. день
     - T+4: открытый ПИФ (PIF_NAK) — деньги через 3-5 рабочих дней
