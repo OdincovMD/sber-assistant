@@ -238,10 +238,12 @@ class InvestmentService:
         # Считаем ликвидность по тирам
         t1_value  = Decimal("0")  # БПИФ (T+1)
         t4_value  = Decimal("0")  # ОПИФ (T+4)
+        missing_price_tickers = set()
 
         for lot in lots:
             price_record = prices.get(lot.ticker)
             if not price_record:
+                missing_price_tickers.add(lot.ticker)
                 continue
             value = Decimal(str(lot.quantity)) * Decimal(str(price_record.price))
             fund_meta = INVESTMENT_FUNDS.get(lot.ticker, {})
@@ -264,20 +266,36 @@ class InvestmentService:
             today = datetime.now(MOSCOW_TIMEZONE).date()
             days_to_deadline = (grace_deadline - today).days
 
-        # Рекомендация
-        recommendation = cls._liquidity_recommendation(
-            t1_value, t4_value, grace_needed, days_to_deadline
-        )
+        total_liquid = t1_value + t4_value
+        can_cover_total = total_liquid >= grace_needed
+        if missing_price_tickers and not can_cover_total:
+            coverage_status = "unknown"
+            recommendation = (
+                "Для оценки покрытия долга нужны котировки по фондам: "
+                + ", ".join(sorted(missing_price_tickers))
+            )
+        else:
+            coverage_status = "covered" if can_cover_total else "shortfall"
+            recommendation = cls._liquidity_recommendation(
+                t1_value, t4_value, grace_needed, days_to_deadline
+            )
+            if missing_price_tickers and t1_value < grace_needed:
+                recommendation = (
+                    "Стоимость оценённых лотов T+1 и T+4 покрывает долг. "
+                    "Учитывайте сроки расчётов по фондам."
+                )
 
         return {
             "t1_available":      float(t1_value),
             "t4_available":      float(t4_value),
-            "total_liquid":      float(t1_value + t4_value),
+            "total_liquid":      float(total_liquid),
+            "missing_price_tickers": sorted(missing_price_tickers),
+            "coverage_status":   coverage_status,
             "grace_needed":      float(grace_needed),
             "grace_deadline":    grace_deadline.isoformat() if grace_deadline else None,
             "days_to_deadline":  days_to_deadline,
             "can_cover_t1":      t1_value >= grace_needed,
-            "can_cover_total":   (t1_value + t4_value) >= grace_needed,
+            "can_cover_total":   can_cover_total,
             "recommendation":    recommendation,
         }
 

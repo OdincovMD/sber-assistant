@@ -961,15 +961,27 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             # The portfolio covers the remaining 500, but not the original 1000.
             with (
                 patch.object(AsyncORM, "get_active_lots", return_value=[
-                    MagicMock(ticker="SBMM", quantity=Decimal("5"))
+                    MagicMock(ticker="SBMM", quantity=Decimal("5")),
+                    MagicMock(ticker="SBGD", quantity=Decimal("1")),
+                    MagicMock(ticker="SBGD", quantity=Decimal("2")),
                 ]),
                 patch.object(AsyncORM, "get_latest_prices_all", return_value={
                     "SBMM": MagicMock(price=Decimal("100"))
                 }),
             ):
                 liquidity_response = client.get("/api/investment/liquidation")
+                with patch.object(AsyncORM, "get_latest_prices_all", return_value={}):
+                    incomplete = client.get("/api/investment/liquidation").json()
+            self.assertEqual(incomplete["coverage_status"], "unknown")
+            self.assertEqual(incomplete["missing_price_tickers"], ["SBGD", "SBMM"])
+            self.assertFalse(incomplete["can_cover_total"])
+            self.assertIn("котировки", incomplete["recommendation"])
+            empty_portfolio = client.get("/api/investment/liquidation").json()
+            self.assertEqual(empty_portfolio["coverage_status"], "shortfall")
             self.assertEqual(liquidity_response.status_code, 200)
             liquidity = liquidity_response.json()
+            self.assertEqual(liquidity["coverage_status"], "covered")
+            self.assertEqual(liquidity["missing_price_tickers"], ["SBGD"])
             self.assertEqual(liquidity["grace_needed"], float(preview["total_after"]))
             self.assertEqual(liquidity["grace_deadline"], preview["next_deadline"])
             self.assertTrue(liquidity["can_cover_t1"])
