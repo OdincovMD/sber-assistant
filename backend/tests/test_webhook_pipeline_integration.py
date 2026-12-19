@@ -916,9 +916,11 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
         )
         path = "/api/finance/repayment-preview"
         calendar_path = "/api/finance/repayment-calendar"
+        coverage_path = "/api/finance/repayment-coverage"
         with patch.dict(os.environ, {"API_KEY": "preview-test"}), TestClient(app) as client:
             self.assertEqual(client.post(path, json={"amount": "2000"}).status_code, 401)
             self.assertEqual(client.get(calendar_path).status_code, 401)
+            self.assertEqual(client.get(coverage_path).status_code, 401)
             client.headers["X-API-Key"] = "preview-test"
             self.assertEqual(client.post(path, json={"amount": "0.001"}).status_code, 422)
             before = client.get("/api/finance/limit").json()
@@ -936,6 +938,15 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             with patch("app.routers.finance.datetime") as clock:
                 clock.now.return_value = datetime(2027, 2, 1)
                 calendar = client.get(calendar_path)
+                unknown = client.get(coverage_path).json()
+                coverage = client.get(coverage_path, params={"available_funds": "2000.00"}).json()
+                for invalid in ("-1", "0.001", "NaN"):
+                    self.assertEqual(client.get(coverage_path, params={"available_funds": invalid}).status_code, 422)
+            self.assertEqual(unknown["status"], "unknown")
+            self.assertIsNone(unknown["total_shortfall"])
+            self.assertEqual(coverage["total_shortfall"], "500.00")
+            self.assertEqual(coverage["overdue_shortfall"], "0.00")
+            self.assertEqual(coverage["months"][0]["status"], "shortfall")
             self.assertEqual(calendar.status_code, 200)
             self.assertEqual(calendar.json(), {
                 "as_of": "2027-02-01",

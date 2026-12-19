@@ -12,19 +12,22 @@
 
 import logging
 from datetime import datetime
+from decimal import Decimal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import AsyncORM
 from app.config import get_settings
 from app.services.credit_logic import CreditCardService
 from app.services.repayment_calendar import build_repayment_calendar
+from app.services.repayment_coverage import build_repayment_coverage
 from app.services.repayment_preview import build_repayment_preview
 from app.services.transaction_datetime import MOSCOW_TIMEZONE
 from app.schemas import (
     FinancialSummaryResponse,
     RepaymentCalendarResponse,
+    RepaymentCoverageResponse,
     RepaymentPreviewRequest,
     RepaymentPreviewResponse,
 )
@@ -83,6 +86,17 @@ async def get_repayment_calendar(db: AsyncSession = Depends(AsyncORM.get_db)):
     as_of = datetime.now(MOSCOW_TIMEZONE).date()
     balances = await AsyncORM.get_billing_period_balances(db)
     return build_repayment_calendar(balances, as_of)
+
+
+@router.get("/repayment-coverage", response_model=RepaymentCoverageResponse)
+async def get_repayment_coverage(
+    available_funds: Decimal | None = Query(None, ge=0, max_digits=12, decimal_places=2),
+    db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Compare debt against explicitly confirmed, unreserved cash."""
+    as_of = datetime.now(MOSCOW_TIMEZONE).date()
+    balances = await AsyncORM.get_billing_period_balances(db)
+    return build_repayment_coverage(build_repayment_calendar(balances, as_of), available_funds)
 
 
 @router.get("/periods")
