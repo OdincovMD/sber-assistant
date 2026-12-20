@@ -504,6 +504,8 @@ curl -fsS -H "X-API-Key: ${API_KEY:-}" \
 поле `shortfall_amount` вернёт 100. Если для расчёта не хватает котировок,
 `coverage_status` будет `unknown`, а `shortfall_amount` — `null`.
 Тикеры для обновления перечислены в `missing_price_tickers`.
+Если оценённых лотов уже хватает для погашения, `shortfall_amount` равен
+нулю, даже когда у других фондов отсутствуют котировки.
 
 ### cURL
 
