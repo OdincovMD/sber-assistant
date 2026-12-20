@@ -490,6 +490,21 @@ POST /api/finance/budgets/Транспорт?limit=10000
 
 ## Примеры использования
 
+### Сколько не хватает для ближайшего погашения
+
+При включённой авторизации укажи ключ в переменной окружения `API_KEY`.
+
+```bash
+curl -fsS -H "X-API-Key: ${API_KEY:-}" \
+  "http://localhost:${NGINX_PORT:-80}/api/investment/liquidation" |
+  jq '{grace_deadline, grace_needed, coverage_status, shortfall_amount, missing_price_tickers}'
+```
+
+Например, при долге 500 ₽ и полностью оценённом портфеле на 400 ₽
+поле `shortfall_amount` вернёт 100. Если для расчёта не хватает котировок,
+`coverage_status` будет `unknown`, а `shortfall_amount` — `null`.
+Тикеры для обновления перечислены в `missing_price_tickers`.
+
 ### cURL
 
 ```bash
