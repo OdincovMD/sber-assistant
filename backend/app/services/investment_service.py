@@ -10,7 +10,7 @@ InvestmentService — бизнес-логика инвестиционного �
 
 import logging
 from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -270,12 +270,15 @@ class InvestmentService:
         can_cover_total = total_liquid >= grace_needed
         if missing_price_tickers and not can_cover_total:
             coverage_status = "unknown"
+            shortfall_amount = None
             recommendation = (
                 "Для оценки покрытия долга нужны котировки по фондам: "
                 + ", ".join(sorted(missing_price_tickers))
             )
         else:
             coverage_status = "covered" if can_cover_total else "shortfall"
+            gap = max(Decimal("0"), grace_needed - total_liquid)
+            shortfall_amount = float(gap.quantize(Decimal("0.01"), rounding=ROUND_CEILING))
             recommendation = cls._liquidity_recommendation(
                 t1_value, t4_value, grace_needed, days_to_deadline
             )
@@ -291,6 +294,7 @@ class InvestmentService:
             "total_liquid":      float(total_liquid),
             "missing_price_tickers": sorted(missing_price_tickers),
             "coverage_status":   coverage_status,
+            "shortfall_amount":  shortfall_amount,
             "grace_needed":      float(grace_needed),
             "grace_deadline":    grace_deadline.isoformat() if grace_deadline else None,
             "days_to_deadline":  days_to_deadline,
