@@ -996,6 +996,19 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual(liquidity["grace_deadline"], preview["next_deadline"])
             self.assertTrue(liquidity["can_cover_t1"])
             self.assertTrue(liquidity["can_cover_total"])
+            with patch("app.services.investment_service.datetime") as clock:
+                for utc_time, expected, days, note in (
+                    (datetime(2027, 2, 27, 20, 59), "upcoming", 1, "до дедлайна"),
+                    (datetime(2027, 2, 27, 21, 0), "due_today", 0, "сегодня"),
+                    (datetime(2027, 2, 28, 21, 0), "overdue", -1, "просрочен на 1 дн."),
+                ):
+                    with self.subTest(utc_time=utc_time):
+                        instant = utc_time.replace(tzinfo=timezone.utc)
+                        clock.now.side_effect = instant.astimezone
+                        report = client.get("/api/investment/liquidation").json()
+                        self.assertEqual(report["deadline_status"], expected)
+                        self.assertEqual(report["days_to_deadline"], days)
+                        self.assertIn(note, report["recommendation"])
         self.assertEqual(len(periods), 1)
         self.assertEqual(periods[0]["grace_deadline"], preview["next_deadline"])
         self.assertEqual(periods[0]["outstanding"], float(preview["total_after"]))
@@ -1014,6 +1027,7 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             liquidity = client.get("/api/investment/liquidation").json()
 
         self.assertEqual(liquidity["grace_needed"], 0)
+        self.assertEqual(liquidity["deadline_status"], "no_debt")
         self.assertIsNone(liquidity["grace_deadline"])
         self.assertIsNone(liquidity["days_to_deadline"])
         self.assertEqual(advance_limit["total_unpaid"], 0.0)

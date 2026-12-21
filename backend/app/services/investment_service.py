@@ -288,6 +288,17 @@ class InvestmentService:
                     "Учитывайте сроки расчётов по фондам."
                 )
 
+        if days_to_deadline is None:
+            deadline_status = "no_debt"
+        elif days_to_deadline < 0:
+            deadline_status = "overdue"
+            recommendation = f"Платёж просрочен на {abs(days_to_deadline)} дн. " + recommendation
+        elif days_to_deadline == 0:
+            deadline_status = "due_today"
+            recommendation = "Срок погашения сегодня. " + recommendation
+        else:
+            deadline_status = "upcoming"
+
         return {
             "t1_available":      float(t1_value),
             "t4_available":      float(t4_value),
@@ -298,6 +309,7 @@ class InvestmentService:
             "grace_needed":      float(grace_needed),
             "grace_deadline":    grace_deadline.isoformat() if grace_deadline else None,
             "days_to_deadline":  days_to_deadline,
+            "deadline_status":    deadline_status,
             "can_cover_t1":      t1_value >= grace_needed,
             "can_cover_total":   can_cover_total,
             "recommendation":    recommendation,
@@ -309,7 +321,7 @@ class InvestmentService:
     ) -> str:
         if needed == 0:
             return "Открытых кредитных периодов нет — ликвидность не требуется"
-        if days is not None and days <= 5 and t1 < needed:
+        if days is not None and 0 < days <= 5 and t1 < needed:
             return (
                 f"СРОЧНО: до дедлайна {days} дн., T+1 ресурсов ({float(t1):,.0f} ₽) "
                 f"недостаточно для покрытия долга ({float(needed):,.0f} ₽)"
