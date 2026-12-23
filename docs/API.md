@@ -27,6 +27,7 @@
 | **GET** | `/api/finance/bonus` | Прогресс целевых трат |
 | **POST** | `/api/finance/repayment-preview` | Предпросмотр погашения по периодам и остатка долга |
 | **GET** | `/api/finance/repayment-calendar` | Суммы к погашению по месяцам и просроченный остаток |
+| **POST** | `/api/finance/reserve-window` | [Расчёт доступной для размещения части резерва](FINANCIAL_LOGIC.md#сколько-из-резерва-можно-временно-разместить) по телу `{"reserve":"70000.00","unavailable_through":"2027-01-31"}` |
 | **GET** | `/api/finance/periods` | Открытые отчётные периоды |
 | **GET** | `/api/finance/budgets` | Список категорийных лимитов |
 | **POST** | `/api/finance/budgets/{category}` | Создать/обновить бюджет |

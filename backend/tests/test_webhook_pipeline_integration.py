@@ -936,6 +936,14 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
             with patch("app.routers.finance.datetime") as clock:
                 clock.now.return_value = datetime(2027, 2, 1)
                 calendar = client.get(calendar_path)
+                window_path = "/api/finance/reserve-window"
+                params = {"reserve": "1700.00", "unavailable_through": "2027-02-01"}
+                window = client.post(window_path, json=params)
+                self.assertEqual(window.status_code, 200)
+                self.assertEqual(window.json()["available_to_place"], "200.00")
+                self.assertEqual(window.json()["due_later"], "1000.00")
+                past = dict(params, unavailable_through="2027-01-31")
+                self.assertEqual(client.post(window_path, json=past).status_code, 422)
             self.assertEqual(calendar.status_code, 200)
             self.assertEqual(calendar.json(), {
                 "as_of": "2027-02-01",

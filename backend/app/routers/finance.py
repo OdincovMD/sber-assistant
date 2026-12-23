@@ -13,13 +13,13 @@
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import AsyncORM
 from app.config import get_settings
 from app.services.credit_logic import CreditCardService
-from app.services.repayment_calendar import build_repayment_calendar
+from app.services.repayment_calendar import build_repayment_calendar, build_reserve_window
 from app.services.repayment_preview import build_repayment_preview
 from app.services.transaction_datetime import MOSCOW_TIMEZONE
 from app.schemas import (
@@ -27,6 +27,8 @@ from app.schemas import (
     RepaymentCalendarResponse,
     RepaymentPreviewRequest,
     RepaymentPreviewResponse,
+    ReserveWindowRequest,
+    ReserveWindowResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,6 +85,18 @@ async def get_repayment_calendar(db: AsyncSession = Depends(AsyncORM.get_db)):
     as_of = datetime.now(MOSCOW_TIMEZONE).date()
     balances = await AsyncORM.get_billing_period_balances(db)
     return build_repayment_calendar(balances, as_of)
+
+
+@router.post("/reserve-window", response_model=ReserveWindowResponse)
+async def preview_reserve_window(
+    request: ReserveWindowRequest, db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Рассчитать сумму для временного размещения из резерва на погашение."""
+    today = datetime.now(MOSCOW_TIMEZONE).date()
+    if request.unavailable_through < today:
+        raise HTTPException(422, "Последний день размещения должен быть сегодня или позже")
+    balances = await AsyncORM.get_billing_period_balances(db)
+    return build_reserve_window(balances, today, request.unavailable_through, request.reserve)
 
 
 @router.get("/periods")

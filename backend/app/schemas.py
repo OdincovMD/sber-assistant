@@ -384,6 +384,21 @@ class RepaymentCalendarResponse(BaseModel):
     months: list[RepaymentCalendarMonth]
 
 
+class ReserveWindowRequest(BaseModel):
+    reserve: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    unavailable_through: date
+
+
+class ReserveWindowResponse(BaseModel):
+    as_of: date
+    unavailable_through: date
+    reserve: Decimal
+    due_through: Decimal
+    available_to_place: Decimal
+    shortfall: Decimal
+    due_later: Decimal
+
+
 class BonusStatusResponse(BaseModel):
     """Статус бонусного порога трат."""
     month: str

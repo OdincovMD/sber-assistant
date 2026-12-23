@@ -3,10 +3,28 @@ from datetime import date
 from decimal import Decimal
 
 from app.services.billing_period_state import PeriodBalance
-from app.services.repayment_calendar import build_repayment_calendar
+from app.services.repayment_calendar import build_repayment_calendar, build_reserve_window
 
 
 class RepaymentCalendarTests(unittest.TestCase):
+    def test_reserve_window_includes_overdue_and_cutoff_after_partial_payments(self):
+        balances = [
+            PeriodBalance(1, date(2026, 8, 1), date(2026, 11, 30), Decimal("20"), Decimal("5")),
+            PeriodBalance(2, date(2026, 9, 1), date(2026, 12, 31), Decimal("55.01"), Decimal("0")),
+            PeriodBalance(3, date(2026, 10, 1), date(2027, 1, 31), Decimal("200"), Decimal("20")),
+        ]
+        for reserve, available, missing in [
+            ("100.01", "30.00", "0"), ("70.01", "0", "0"), ("0", "0", "70.01"),
+        ]:
+            with self.subTest(reserve=reserve):
+                result = build_reserve_window(
+                    balances, date(2026, 12, 23), date(2026, 12, 31), Decimal(reserve)
+                )
+                self.assertEqual(result.due_through, Decimal("70.01"))
+                self.assertEqual(result.due_later, Decimal("180"))
+                self.assertEqual(result.available_to_place, Decimal(available))
+                self.assertEqual(result.shortfall, Decimal(missing))
+
     def test_calendar_groups_debt_by_deadline_and_carries_overdue_forward(self):
         balances = [
             PeriodBalance(1, date(2026, 11, 1), date(2027, 2, 28),

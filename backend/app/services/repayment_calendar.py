@@ -4,8 +4,27 @@ from datetime import date
 from decimal import Decimal
 from typing import Iterable
 
-from app.schemas import RepaymentCalendarMonth, RepaymentCalendarResponse
+from app.schemas import RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveWindowResponse
 from app.services.billing_period_state import PeriodBalance, iter_unpaid_periods
+
+
+def build_reserve_window(
+    balances: Iterable[PeriodBalance], as_of: date, unavailable_through: date, reserve: Decimal,
+) -> ReserveWindowResponse:
+    """Keep enough cash on hand for every outstanding deadline through the cutoff."""
+    zero = Decimal("0.00")
+    due_through = due_later = zero
+    for period, outstanding in iter_unpaid_periods(balances):
+        if period.grace_deadline <= unavailable_through:
+            due_through += outstanding
+        else:
+            due_later += outstanding
+
+    return ReserveWindowResponse(
+        as_of=as_of, unavailable_through=unavailable_through, reserve=reserve,
+        due_through=due_through, available_to_place=max(zero, reserve - due_through),
+        shortfall=max(zero, due_through - reserve), due_later=due_later,
+    )
 
 
 def build_repayment_calendar(
