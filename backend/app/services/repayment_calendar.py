@@ -1,10 +1,12 @@
 """Monthly schedule of outstanding credit card repayments."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Iterable
 
-from app.schemas import RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveWindowResponse
+from app.schemas import (
+    RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveTermResponse, ReserveWindowResponse,
+)
 from app.services.billing_period_state import PeriodBalance, iter_unpaid_periods
 
 
@@ -24,6 +26,29 @@ def build_reserve_window(
         as_of=as_of, unavailable_through=unavailable_through, reserve=reserve,
         due_through=due_through, available_to_place=max(zero, reserve - due_through),
         shortfall=max(zero, due_through - reserve), due_later=due_later,
+    )
+
+
+def build_reserve_term(
+    balances: Iterable[PeriodBalance], as_of: date, reserve: Decimal, placement_amount: Decimal,
+) -> ReserveTermResponse:
+    """Find the first deadline that retained cash cannot cover in full."""
+    retained = reserve - placement_amount
+    cumulative_due = Decimal("0.00")
+    for period, outstanding in iter_unpaid_periods(balances):
+        cumulative_due += outstanding
+        if cumulative_due > retained:
+            deadline = period.grace_deadline
+            needed_now = deadline <= as_of
+            return ReserveTermResponse(
+                as_of=as_of, cash_retained=retained,
+                status="needed_now" if needed_now else "return_by_date",
+                first_uncovered_deadline=deadline,
+                latest_unavailable_through=None if needed_now else deadline - timedelta(days=1),
+            )
+    return ReserveTermResponse(
+        as_of=as_of, cash_retained=retained, status="no_known_deadline",
+        first_uncovered_deadline=None, latest_unavailable_through=None,
     )
 
 

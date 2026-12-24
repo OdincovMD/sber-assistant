@@ -3,10 +3,39 @@ from datetime import date
 from decimal import Decimal
 
 from app.services.billing_period_state import PeriodBalance
-from app.services.repayment_calendar import build_repayment_calendar, build_reserve_window
+from app.services.repayment_calendar import build_repayment_calendar, build_reserve_term, build_reserve_window
 
 
 class RepaymentCalendarTests(unittest.TestCase):
+    def test_term_matches_window_at_the_last_affordable_day(self):
+        today = date(2026, 12, 24)
+        feb = date(2027, 2, 1)
+        balances = [
+            PeriodBalance(3, today, feb, Decimal("10"), Decimal("2")),
+            PeriodBalance(1, today, today, Decimal("50"), Decimal("10")),
+            PeriodBalance(2, today, feb, Decimal("12"), Decimal("0")),
+        ]
+        reserve = Decimal("100")
+        for amount, status, deadline, last in [
+            ("60.01", "needed_now", today, None),
+            ("60", "return_by_date", feb, date(2027, 1, 31)),
+            ("40.01", "return_by_date", feb, date(2027, 1, 31)),
+            ("40", "no_known_deadline", None, None),
+        ]:
+            with self.subTest(amount=amount):
+                placed = Decimal(amount)
+                term = build_reserve_term(balances, today, reserve, placed)
+                self.assertEqual(term.status, status)
+                self.assertEqual(term.first_uncovered_deadline, deadline)
+                self.assertEqual(term.latest_unavailable_through, last)
+                if last:
+                    self.assertGreaterEqual(
+                        build_reserve_window(balances, today, last, reserve).available_to_place, placed
+                    )
+                    self.assertLess(
+                        build_reserve_window(balances, today, deadline, reserve).available_to_place, placed
+                    )
+
     def test_reserve_window_includes_overdue_and_cutoff_after_partial_payments(self):
         balances = [
             PeriodBalance(1, date(2026, 8, 1), date(2026, 11, 30), Decimal("20"), Decimal("5")),

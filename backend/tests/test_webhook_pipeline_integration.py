@@ -944,6 +944,17 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 self.assertEqual(window.json()["due_later"], "1000.00")
                 past = dict(params, unavailable_through="2027-01-31")
                 self.assertEqual(client.post(window_path, json=past).status_code, 422)
+                term_path = "/api/finance/reserve-term"
+                amounts = {"reserve": "1700.00", "placement_amount": "200.00"}
+                term = client.post(term_path, json=amounts)
+                self.assertEqual(term.status_code, 200)
+                self.assertEqual(term.json()["latest_unavailable_through"], "2027-02-27")
+                blocked = client.post(term_path, json=dict(amounts, placement_amount="200.01"))
+                self.assertEqual(blocked.json()["status"], "needed_now")
+                self.assertEqual(blocked.json()["first_uncovered_deadline"], "2027-01-31")
+                for invalid in ("0", "1700.01", "0.001"):
+                    bad = client.post(term_path, json=dict(amounts, placement_amount=invalid))
+                    self.assertEqual(bad.status_code, 422)
             self.assertEqual(calendar.status_code, 200)
             self.assertEqual(calendar.json(), {
                 "as_of": "2027-02-01",

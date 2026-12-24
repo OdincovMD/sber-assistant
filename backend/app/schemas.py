@@ -399,6 +399,19 @@ class ReserveWindowResponse(BaseModel):
     due_later: Decimal
 
 
+class ReserveTermRequest(BaseModel):
+    reserve: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    placement_amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class ReserveTermResponse(BaseModel):
+    as_of: date
+    cash_retained: Decimal
+    status: Literal["needed_now", "return_by_date", "no_known_deadline"]
+    first_uncovered_deadline: date | None
+    latest_unavailable_through: date | None
+
+
 class BonusStatusResponse(BaseModel):
     """Статус бонусного порога трат."""
     month: str

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import AsyncORM
 from app.config import get_settings
 from app.services.credit_logic import CreditCardService
-from app.services.repayment_calendar import build_repayment_calendar, build_reserve_window
+from app.services.repayment_calendar import build_repayment_calendar, build_reserve_term, build_reserve_window
 from app.services.repayment_preview import build_repayment_preview
 from app.services.transaction_datetime import MOSCOW_TIMEZONE
 from app.schemas import (
@@ -27,6 +27,8 @@ from app.schemas import (
     RepaymentCalendarResponse,
     RepaymentPreviewRequest,
     RepaymentPreviewResponse,
+    ReserveTermRequest,
+    ReserveTermResponse,
     ReserveWindowRequest,
     ReserveWindowResponse,
 )
@@ -97,6 +99,18 @@ async def preview_reserve_window(
         raise HTTPException(422, "Последний день размещения должен быть сегодня или позже")
     balances = await AsyncORM.get_billing_period_balances(db)
     return build_reserve_window(balances, today, request.unavailable_through, request.reserve)
+
+
+@router.post("/reserve-term", response_model=ReserveTermResponse)
+async def preview_reserve_term(
+    request: ReserveTermRequest, db: AsyncSession = Depends(AsyncORM.get_db),
+):
+    """Определить последний день размещения заданной суммы по учтённым грейс-дедлайнам."""
+    if request.placement_amount > request.reserve:
+        raise HTTPException(422, "Сумма размещения превышает резерв")
+    today = datetime.now(MOSCOW_TIMEZONE).date()
+    balances = await AsyncORM.get_billing_period_balances(db)
+    return build_reserve_term(balances, today, request.reserve, request.placement_amount)
 
 
 @router.get("/periods")
