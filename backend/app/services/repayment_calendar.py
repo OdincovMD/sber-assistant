@@ -34,21 +34,31 @@ def build_reserve_term(
 ) -> ReserveTermResponse:
     """Find the first deadline that retained cash cannot cover in full."""
     retained = reserve - placement_amount
-    cumulative_due = Decimal("0.00")
+    zero = Decimal("0.00")
+    cumulative_due = zero
+    first_uncovered = None
     for period, outstanding in iter_unpaid_periods(balances):
+        if first_uncovered is not None and period.grace_deadline > max(first_uncovered, as_of):
+            break
         cumulative_due += outstanding
-        if cumulative_due > retained:
-            deadline = period.grace_deadline
-            needed_now = deadline <= as_of
-            return ReserveTermResponse(
-                as_of=as_of, cash_retained=retained,
-                status="needed_now" if needed_now else "return_by_date",
-                first_uncovered_deadline=deadline,
-                latest_unavailable_through=None if needed_now else deadline - timedelta(days=1),
-            )
+        if first_uncovered is None and cumulative_due > retained:
+            first_uncovered = period.grace_deadline
+
+    if first_uncovered is not None:
+        needed_now = first_uncovered <= as_of
+        gap = cumulative_due - retained
+        amount_to_return = min(placement_amount, gap)
+        return ReserveTermResponse(
+            as_of=as_of, cash_retained=retained,
+            status="needed_now" if needed_now else "return_by_date",
+            first_uncovered_deadline=first_uncovered,
+            latest_unavailable_through=None if needed_now else first_uncovered - timedelta(days=1),
+            amount_to_return=amount_to_return, additional_cash_needed=gap - amount_to_return,
+        )
     return ReserveTermResponse(
         as_of=as_of, cash_retained=retained, status="no_known_deadline",
         first_uncovered_deadline=None, latest_unavailable_through=None,
+        amount_to_return=zero, additional_cash_needed=zero,
     )
 
 

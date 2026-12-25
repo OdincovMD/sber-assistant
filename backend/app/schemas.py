@@ -410,6 +410,8 @@ class ReserveTermResponse(BaseModel):
     status: Literal["needed_now", "return_by_date", "no_known_deadline"]
     first_uncovered_deadline: date | None
     latest_unavailable_through: date | None
+    amount_to_return: Decimal
+    additional_cash_needed: Decimal
 
 
 class BonusStatusResponse(BaseModel):

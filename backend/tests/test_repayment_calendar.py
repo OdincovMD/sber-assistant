@@ -7,6 +7,25 @@ from app.services.repayment_calendar import build_repayment_calendar, build_rese
 
 
 class RepaymentCalendarTests(unittest.TestCase):
+    def test_return_amount_includes_all_debts_payable_by_the_action_date(self):
+        today = date(2026, 12, 25)
+        balances = [
+            PeriodBalance(1, today, date(2026, 12, 20), Decimal("42"), Decimal("2")),
+            PeriodBalance(2, today, today, Decimal("10"), Decimal("0")),
+            PeriodBalance(3, today, today, Decimal("35"), Decimal("0")),
+            PeriodBalance(4, today, date(2027, 1, 31), Decimal("150"), Decimal("0")),
+        ]
+        for as_of, reserve, placed, returned, extra in [
+            (today, "50", "30", "30", "35"),
+            (date(2026, 12, 19), "50", "30", "20", "0"),
+            (date(2026, 12, 19), "100", "50", "35", "0"),
+            (today, "300", "50", "0", "0"),
+        ]:
+            with self.subTest(as_of=as_of, reserve=reserve):
+                result = build_reserve_term(balances, as_of, Decimal(reserve), Decimal(placed))
+                self.assertEqual(result.amount_to_return, Decimal(returned))
+                self.assertEqual(result.additional_cash_needed, Decimal(extra))
+
     def test_term_matches_window_at_the_last_affordable_day(self):
         today = date(2026, 12, 24)
         feb = date(2027, 2, 1)
