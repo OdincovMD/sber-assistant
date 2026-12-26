@@ -402,6 +402,7 @@ class ReserveWindowResponse(BaseModel):
 class ReserveTermRequest(BaseModel):
     reserve: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     placement_amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    partial_withdrawal_allowed: bool = Field(default=True, strict=True)
 
 
 class ReserveTermResponse(BaseModel):
@@ -412,6 +413,7 @@ class ReserveTermResponse(BaseModel):
     latest_unavailable_through: date | None
     amount_to_return: Decimal
     additional_cash_needed: Decimal
+    excess_withdrawal: Decimal
 
 
 class BonusStatusResponse(BaseModel):

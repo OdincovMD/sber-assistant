@@ -110,7 +110,10 @@ async def preview_reserve_term(
         raise HTTPException(422, "Сумма размещения превышает резерв")
     today = datetime.now(MOSCOW_TIMEZONE).date()
     balances = await AsyncORM.get_billing_period_balances(db)
-    return build_reserve_term(balances, today, request.reserve, request.placement_amount)
+    return build_reserve_term(
+        balances, today, request.reserve, request.placement_amount,
+        partial_withdrawal_allowed=request.partial_withdrawal_allowed,
+    )
 
 
 @router.get("/periods")

@@ -25,6 +25,15 @@ class RepaymentCalendarTests(unittest.TestCase):
                 result = build_reserve_term(balances, as_of, Decimal(reserve), Decimal(placed))
                 self.assertEqual(result.amount_to_return, Decimal(returned))
                 self.assertEqual(result.additional_cash_needed, Decimal(extra))
+                full = build_reserve_term(
+                    balances, as_of, Decimal(reserve), Decimal(placed), partial_withdrawal_allowed=False
+                )
+                expected_return = Decimal(placed) if Decimal(returned) else Decimal("0")
+                self.assertEqual(full.amount_to_return, expected_return)
+                self.assertEqual(full.excess_withdrawal, expected_return - Decimal(returned))
+                self.assertEqual(full.additional_cash_needed, result.additional_cash_needed)
+                self.assertEqual(full.first_uncovered_deadline, result.first_uncovered_deadline)
+                self.assertEqual(result.excess_withdrawal, 0)
 
     def test_term_matches_window_at_the_last_affordable_day(self):
         today = date(2026, 12, 24)

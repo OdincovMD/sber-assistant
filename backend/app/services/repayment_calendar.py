@@ -31,6 +31,7 @@ def build_reserve_window(
 
 def build_reserve_term(
     balances: Iterable[PeriodBalance], as_of: date, reserve: Decimal, placement_amount: Decimal,
+    *, partial_withdrawal_allowed: bool = True,
 ) -> ReserveTermResponse:
     """Find the first deadline that retained cash cannot cover in full."""
     retained = reserve - placement_amount
@@ -47,18 +48,20 @@ def build_reserve_term(
     if first_uncovered is not None:
         needed_now = first_uncovered <= as_of
         gap = cumulative_due - retained
-        amount_to_return = min(placement_amount, gap)
+        amount_to_return = min(placement_amount, gap) if partial_withdrawal_allowed else placement_amount
         return ReserveTermResponse(
             as_of=as_of, cash_retained=retained,
             status="needed_now" if needed_now else "return_by_date",
             first_uncovered_deadline=first_uncovered,
             latest_unavailable_through=None if needed_now else first_uncovered - timedelta(days=1),
-            amount_to_return=amount_to_return, additional_cash_needed=gap - amount_to_return,
+            amount_to_return=amount_to_return,
+            additional_cash_needed=max(zero, gap - amount_to_return),
+            excess_withdrawal=max(zero, amount_to_return - gap),
         )
     return ReserveTermResponse(
         as_of=as_of, cash_retained=retained, status="no_known_deadline",
         first_uncovered_deadline=None, latest_unavailable_through=None,
-        amount_to_return=zero, additional_cash_needed=zero,
+        amount_to_return=zero, additional_cash_needed=zero, excess_withdrawal=zero,
     )
 
 

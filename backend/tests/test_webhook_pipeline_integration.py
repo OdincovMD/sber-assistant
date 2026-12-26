@@ -956,6 +956,13 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 self.assertEqual(blocked.json()["first_uncovered_deadline"], "2027-01-31")
                 self.assertEqual(blocked.json()["amount_to_return"], "0.01")
                 self.assertEqual(blocked.json()["additional_cash_needed"], "0.00")
+                full = client.post(term_path, json=dict(
+                    amounts, placement_amount="200.01", partial_withdrawal_allowed=False
+                ))
+                self.assertEqual(full.status_code, 200)
+                self.assertEqual(full.json()["amount_to_return"], "200.01")
+                self.assertEqual(full.json()["excess_withdrawal"], "200.00")
+                self.assertEqual(full.json()["additional_cash_needed"], "0.00")
                 for invalid in ("0", "1700.01", "0.001"):
                     bad = client.post(term_path, json=dict(amounts, placement_amount=invalid))
                     self.assertEqual(bad.status_code, 422)
