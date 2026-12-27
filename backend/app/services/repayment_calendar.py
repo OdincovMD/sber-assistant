@@ -32,13 +32,22 @@ def build_reserve_window(
 def build_reserve_term(
     balances: Iterable[PeriodBalance], as_of: date, reserve: Decimal, placement_amount: Decimal,
     *, partial_withdrawal_allowed: bool = True,
+    funds_available_on: date | None = None,
 ) -> ReserveTermResponse:
     """Find the first deadline that retained cash cannot cover in full."""
     retained = reserve - placement_amount
     zero = Decimal("0.00")
     cumulative_due = zero
     first_uncovered = None
-    for period, outstanding in iter_unpaid_periods(balances):
+    debts = list(iter_unpaid_periods(balances))
+    shortfall_before_return = None
+    if funds_available_on is not None:
+        due_before_return = sum(
+            (debt for period, debt in debts if period.grace_deadline < funds_available_on), zero
+        )
+        shortfall_before_return = max(zero, due_before_return - retained)
+
+    for period, outstanding in debts:
         if first_uncovered is not None and period.grace_deadline > max(first_uncovered, as_of):
             break
         cumulative_due += outstanding
@@ -57,11 +66,13 @@ def build_reserve_term(
             amount_to_return=amount_to_return,
             additional_cash_needed=max(zero, gap - amount_to_return),
             excess_withdrawal=max(zero, amount_to_return - gap),
+            shortfall_before_return=shortfall_before_return,
         )
     return ReserveTermResponse(
         as_of=as_of, cash_retained=retained, status="no_known_deadline",
         first_uncovered_deadline=None, latest_unavailable_through=None,
         amount_to_return=zero, additional_cash_needed=zero, excess_withdrawal=zero,
+        shortfall_before_return=shortfall_before_return,
     )
 
 
