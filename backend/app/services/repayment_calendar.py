@@ -5,7 +5,8 @@ from decimal import Decimal
 from typing import Iterable
 
 from app.schemas import (
-    RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveTermResponse, ReserveWindowResponse,
+    RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveTermResponse, ReserveTopUp,
+    ReserveWindowResponse,
 )
 from app.services.billing_period_state import PeriodBalance, iter_unpaid_periods
 
@@ -41,11 +42,20 @@ def build_reserve_term(
     first_uncovered = None
     debts = list(iter_unpaid_periods(balances))
     shortfall_before_return = None
+    topups = None
     if funds_available_on is not None:
-        due_before_return = sum(
-            (debt for period, debt in debts if period.grace_deadline < funds_available_on), zero
-        )
-        shortfall_before_return = max(zero, due_before_return - retained)
+        cash_left = retained
+        gaps_by_date: dict[date, Decimal] = {}
+        for period, debt in debts:
+            deadline = period.grace_deadline
+            if deadline >= funds_available_on:
+                break
+            covered = min(debt, cash_left)
+            cash_left -= covered
+            if covered < debt:
+                gaps_by_date[deadline] = gaps_by_date.get(deadline, zero) + (debt - covered)
+        topups = [ReserveTopUp(deadline=day, amount=gap) for day, gap in gaps_by_date.items()]
+        shortfall_before_return = sum(gaps_by_date.values(), zero)
 
     for period, outstanding in debts:
         if first_uncovered is not None and period.grace_deadline > max(first_uncovered, as_of):
@@ -67,12 +77,14 @@ def build_reserve_term(
             additional_cash_needed=max(zero, gap - amount_to_return),
             excess_withdrawal=max(zero, amount_to_return - gap),
             shortfall_before_return=shortfall_before_return,
+            topups_before_return=topups,
         )
     return ReserveTermResponse(
         as_of=as_of, cash_retained=retained, status="no_known_deadline",
         first_uncovered_deadline=None, latest_unavailable_through=None,
         amount_to_return=zero, additional_cash_needed=zero, excess_withdrawal=zero,
         shortfall_before_return=shortfall_before_return,
+        topups_before_return=topups,
     )
 
 

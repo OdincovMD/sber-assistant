@@ -406,6 +406,11 @@ class ReserveTermRequest(BaseModel):
     funds_available_on: date | None = None
 
 
+class ReserveTopUp(BaseModel):
+    deadline: date
+    amount: Decimal
+
+
 class ReserveTermResponse(BaseModel):
     as_of: date
     cash_retained: Decimal
@@ -416,6 +421,7 @@ class ReserveTermResponse(BaseModel):
     additional_cash_needed: Decimal
     excess_withdrawal: Decimal
     shortfall_before_return: Decimal | None = None
+    topups_before_return: list[ReserveTopUp] | None = None
 
 
 class BonusStatusResponse(BaseModel):

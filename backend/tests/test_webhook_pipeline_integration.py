@@ -952,12 +952,18 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 self.assertEqual(term.json()["amount_to_return"], "200.00")
                 self.assertEqual(term.json()["additional_cash_needed"], "800.00")
                 self.assertIsNone(term.json()["shortfall_before_return"])
+                self.assertIsNone(term.json()["topups_before_return"])
                 for available_on, expected_gap in [
                     ("2027-02-01", "0.00"), ("2027-02-28", "0.00"), ("2027-03-01", "1000.00"),
                 ]:
                     dated = client.post(term_path, json=dict(amounts, funds_available_on=available_on))
                     self.assertEqual(dated.status_code, 200)
                     self.assertEqual(dated.json()["shortfall_before_return"], expected_gap)
+                    expected_topups = (
+                        [{"deadline": "2027-02-28", "amount": "1000.00"}]
+                        if available_on == "2027-03-01" else []
+                    )
+                    self.assertEqual(dated.json()["topups_before_return"], expected_topups)
                     self.assertEqual(dated.json()["additional_cash_needed"], "800.00")
                 past_return = dict(amounts, funds_available_on="2027-01-31")
                 self.assertEqual(client.post(term_path, json=past_return).status_code, 422)

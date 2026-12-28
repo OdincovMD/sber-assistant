@@ -7,6 +7,22 @@ from app.services.repayment_calendar import build_repayment_calendar, build_rese
 
 
 class RepaymentCalendarTests(unittest.TestCase):
+    def test_topups_group_incremental_gaps_and_exclude_return_day(self):
+        today = date(2026, 12, 28)
+        first, second, arrival = date(2026, 12, 27), date(2027, 1, 31), date(2027, 2, 1)
+        balances = [
+            PeriodBalance(i, today, deadline, Decimal(spent), Decimal(paid))
+            for i, (deadline, spent, paid) in enumerate([
+                (second, "12", "0"), (arrival, "100", "0"), (first, "19", "2"),
+                (second, "5.01", "1"), (first, "8", "0"),
+            ])
+        ]
+        result = build_reserve_term(balances, today, Decimal("100"), Decimal("80"),
+                                    funds_available_on=arrival)
+        self.assertEqual([(t.deadline, t.amount) for t in result.topups_before_return],
+                         [(first, Decimal("5")), (second, Decimal("16.01"))])
+        self.assertEqual(result.shortfall_before_return, Decimal("21.01"))
+
     def test_return_amount_includes_all_debts_payable_by_the_action_date(self):
         today = date(2026, 12, 25)
         balances = [
