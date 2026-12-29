@@ -399,16 +399,27 @@ class ReserveWindowResponse(BaseModel):
     due_later: Decimal
 
 
+class PlannedInflow(BaseModel):
+    available_on: date
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
 class ReserveTermRequest(BaseModel):
     reserve: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     placement_amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     partial_withdrawal_allowed: bool = Field(default=True, strict=True)
     funds_available_on: date | None = None
+    planned_inflows: list[PlannedInflow] = Field(default_factory=list, max_length=365)
 
 
 class ReserveTopUp(BaseModel):
     deadline: date
     amount: Decimal
+
+
+class ReserveFundingProjection(BaseModel):
+    shortfall_before_return: Decimal
+    topups_before_return: list[ReserveTopUp]
 
 
 class ReserveTermResponse(BaseModel):
@@ -422,6 +433,7 @@ class ReserveTermResponse(BaseModel):
     excess_withdrawal: Decimal
     shortfall_before_return: Decimal | None = None
     topups_before_return: list[ReserveTopUp] | None = None
+    with_planned_inflows: ReserveFundingProjection | None = None
 
 
 class BonusStatusResponse(BaseModel):

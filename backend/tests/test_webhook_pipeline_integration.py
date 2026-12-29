@@ -965,6 +965,20 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                     )
                     self.assertEqual(dated.json()["topups_before_return"], expected_topups)
                     self.assertEqual(dated.json()["additional_cash_needed"], "800.00")
+                self.assertIsNone(term.json()["with_planned_inflows"])
+                inflow = {"amount": "600.01", "available_on": "2027-02-28"}
+                scenario = dict(amounts, planned_inflows=[inflow])
+                self.assertEqual(client.post(term_path, json=scenario).status_code, 422)
+                scenario["funds_available_on"] = "2027-03-01"
+                projected = client.post(term_path, json=scenario)
+                self.assertEqual(projected.status_code, 200)
+                self.assertEqual(projected.json()["with_planned_inflows"], {
+                    "shortfall_before_return": "399.99",
+                    "topups_before_return": [{"deadline": "2027-02-28", "amount": "399.99"}],
+                })
+                for invalid in [dict(inflow, available_on="2027-01-31"), dict(inflow, amount="0")]:
+                    payload = dict(scenario, planned_inflows=[invalid])
+                    self.assertEqual(client.post(term_path, json=payload).status_code, 422)
                 past_return = dict(amounts, funds_available_on="2027-01-31")
                 self.assertEqual(client.post(term_path, json=past_return).status_code, 422)
                 blocked = client.post(term_path, json=dict(amounts, placement_amount="200.01"))

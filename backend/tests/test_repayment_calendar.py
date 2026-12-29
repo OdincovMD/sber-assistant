@@ -2,6 +2,7 @@ import unittest
 from datetime import date
 from decimal import Decimal
 
+from app.schemas import PlannedInflow
 from app.services.billing_period_state import PeriodBalance
 from app.services.repayment_calendar import build_repayment_calendar, build_reserve_term, build_reserve_window
 
@@ -22,6 +23,20 @@ class RepaymentCalendarTests(unittest.TestCase):
         self.assertEqual([(t.deadline, t.amount) for t in result.topups_before_return],
                          [(first, Decimal("5")), (second, Decimal("16.01"))])
         self.assertEqual(result.shortfall_before_return, Decimal("21.01"))
+
+    def test_projected_topups_use_each_inflow_once_and_only_by_its_deadline(self):
+        days = [date(2026, 12, day) for day in range(25, 30)]
+        balances = [PeriodBalance(i, day, day, Decimal("10"), Decimal("0"))
+                    for i, day in enumerate(days)]
+        inflows = [PlannedInflow(available_on=days[i], amount=Decimal(amount))
+                   for i, amount in [(4, "100"), (1, "7.01"), (1, "10"), (3, "10")]]
+        result = build_reserve_term(balances, days[1], Decimal("20"), Decimal("15"),
+                                    funds_available_on=days[4], planned_inflows=inflows)
+        self.assertEqual(result.shortfall_before_return, Decimal("35.00"))
+        projection = result.with_planned_inflows
+        self.assertEqual([(t.deadline, t.amount) for t in projection.topups_before_return],
+                         [(days[0], Decimal("5")), (days[2], Decimal("2.99"))])
+        self.assertEqual(projection.shortfall_before_return, Decimal("7.99"))
 
     def test_return_amount_includes_all_debts_payable_by_the_action_date(self):
         today = date(2026, 12, 25)

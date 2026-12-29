@@ -2,10 +2,10 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from app.schemas import (
-    RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveTermResponse, ReserveTopUp,
+    PlannedInflow, ReserveFundingProjection, RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveTermResponse, ReserveTopUp,
     ReserveWindowResponse,
 )
 from app.services.billing_period_state import PeriodBalance, iter_unpaid_periods
@@ -30,10 +30,30 @@ def build_reserve_window(
     )
 
 
+def _project_topups(topups: list[ReserveTopUp], inflows: Iterable[PlannedInflow]) -> ReserveFundingProjection:
+    pending = iter(sorted(inflows, key=lambda flow: flow.available_on))
+    upcoming = next(pending, None)
+    cash = Decimal("0.00")
+    remaining = []
+    for topup in topups:
+        while upcoming is not None and upcoming.available_on <= topup.deadline:
+            cash += upcoming.amount
+            upcoming = next(pending, None)
+        covered = min(cash, topup.amount)
+        cash -= covered
+        if covered < topup.amount:
+            remaining.append(ReserveTopUp(deadline=topup.deadline, amount=topup.amount - covered))
+    return ReserveFundingProjection(
+        shortfall_before_return=sum((row.amount for row in remaining), Decimal("0.00")),
+        topups_before_return=remaining,
+    )
+
+
 def build_reserve_term(
     balances: Iterable[PeriodBalance], as_of: date, reserve: Decimal, placement_amount: Decimal,
     *, partial_withdrawal_allowed: bool = True,
     funds_available_on: date | None = None,
+    planned_inflows: Sequence[PlannedInflow] = (),
 ) -> ReserveTermResponse:
     """Find the first deadline that retained cash cannot cover in full."""
     retained = reserve - placement_amount
@@ -57,6 +77,7 @@ def build_reserve_term(
         topups = [ReserveTopUp(deadline=day, amount=gap) for day, gap in gaps_by_date.items()]
         shortfall_before_return = sum(gaps_by_date.values(), zero)
 
+    projection = _project_topups(topups, planned_inflows) if topups is not None and planned_inflows else None
     for period, outstanding in debts:
         if first_uncovered is not None and period.grace_deadline > max(first_uncovered, as_of):
             break
@@ -77,14 +98,14 @@ def build_reserve_term(
             additional_cash_needed=max(zero, gap - amount_to_return),
             excess_withdrawal=max(zero, amount_to_return - gap),
             shortfall_before_return=shortfall_before_return,
-            topups_before_return=topups,
+            topups_before_return=topups, with_planned_inflows=projection,
         )
     return ReserveTermResponse(
         as_of=as_of, cash_retained=retained, status="no_known_deadline",
         first_uncovered_deadline=None, latest_unavailable_through=None,
         amount_to_return=zero, additional_cash_needed=zero, excess_withdrawal=zero,
         shortfall_before_return=shortfall_before_return,
-        topups_before_return=topups,
+        topups_before_return=topups, with_planned_inflows=projection,
     )
 
 

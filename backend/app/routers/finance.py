@@ -111,11 +111,15 @@ async def preview_reserve_term(
     today = datetime.now(MOSCOW_TIMEZONE).date()
     if request.funds_available_on is not None and request.funds_available_on < today:
         raise HTTPException(422, "Дата зачисления должна быть сегодня или позже")
+    if request.planned_inflows and request.funds_available_on is None:
+        raise HTTPException(422, "Для графика поступлений укажите дату возврата размещённых средств")
+    if any(flow.available_on < today for flow in request.planned_inflows):
+        raise HTTPException(422, "Дата планируемого поступления должна быть сегодня или позже")
     balances = await AsyncORM.get_billing_period_balances(db)
     return build_reserve_term(
         balances, today, request.reserve, request.placement_amount,
         partial_withdrawal_allowed=request.partial_withdrawal_allowed,
-        funds_available_on=request.funds_available_on,
+        funds_available_on=request.funds_available_on, planned_inflows=request.planned_inflows,
     )
 
 
