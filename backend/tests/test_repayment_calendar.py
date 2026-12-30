@@ -37,6 +37,31 @@ class RepaymentCalendarTests(unittest.TestCase):
         self.assertEqual([(t.deadline, t.amount) for t in projection.topups_before_return],
                          [(days[0], Decimal("5")), (days[2], Decimal("2.99"))])
         self.assertEqual(projection.shortfall_before_return, Decimal("7.99"))
+        self.assertEqual(projection.first_uncovered_deadline, days[0])
+        self.assertIsNone(projection.latest_unavailable_through)
+
+    def test_projected_deadline_checks_payments_beyond_selected_return_date(self):
+        today = date(2026, 12, 30)
+        first, second = date(2027, 1, 5), date(2027, 1, 12)
+        balances = [
+            PeriodBalance(i, today, deadline, Decimal("10"), Decimal("0"))
+            for i, deadline in enumerate([first, second])
+        ]
+        for income, expected_deadline, expected_last_day in [
+            ("12", second, date(2027, 1, 11)),
+            ("20", None, None),
+        ]:
+            with self.subTest(income=income):
+                result = build_reserve_term(
+                    balances, today, Decimal("10"), Decimal("10"), funds_available_on=first,
+                    planned_inflows=[PlannedInflow(available_on=first, amount=Decimal(income))],
+                )
+                projection = result.with_planned_inflows
+                self.assertEqual(result.first_uncovered_deadline, first)
+                self.assertEqual(projection.first_uncovered_deadline, expected_deadline)
+                self.assertEqual(projection.latest_unavailable_through, expected_last_day)
+                self.assertEqual(projection.topups_before_return, [])
+                self.assertEqual(projection.shortfall_before_return, Decimal("0.00"))
 
     def test_return_amount_includes_all_debts_payable_by_the_action_date(self):
         today = date(2026, 12, 25)

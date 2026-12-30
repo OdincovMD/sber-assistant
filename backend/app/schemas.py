@@ -420,6 +420,8 @@ class ReserveTopUp(BaseModel):
 class ReserveFundingProjection(BaseModel):
     shortfall_before_return: Decimal
     topups_before_return: list[ReserveTopUp]
+    first_uncovered_deadline: date | None
+    latest_unavailable_through: date | None
 
 
 class ReserveTermResponse(BaseModel):

@@ -973,6 +973,8 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                 projected = client.post(term_path, json=scenario)
                 self.assertEqual(projected.status_code, 200)
                 self.assertEqual(projected.json()["with_planned_inflows"], {
+                    "first_uncovered_deadline": "2027-02-28",
+                    "latest_unavailable_through": "2027-02-27",
                     "shortfall_before_return": "399.99",
                     "topups_before_return": [{"deadline": "2027-02-28", "amount": "399.99"}],
                 })

@@ -5,8 +5,8 @@ from decimal import Decimal
 from typing import Iterable, Sequence
 
 from app.schemas import (
-    PlannedInflow, ReserveFundingProjection, RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveTermResponse, ReserveTopUp,
-    ReserveWindowResponse,
+    PlannedInflow, RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveFundingProjection,
+    ReserveTermResponse, ReserveTopUp, ReserveWindowResponse,
 )
 from app.services.billing_period_state import PeriodBalance, iter_unpaid_periods
 
@@ -30,7 +30,10 @@ def build_reserve_window(
     )
 
 
-def _project_topups(topups: list[ReserveTopUp], inflows: Iterable[PlannedInflow]) -> ReserveFundingProjection:
+def _project_topups(
+    topups: list[ReserveTopUp], inflows: Iterable[PlannedInflow],
+    as_of: date, funds_available_on: date,
+) -> ReserveFundingProjection:
     pending = iter(sorted(inflows, key=lambda flow: flow.available_on))
     upcoming = next(pending, None)
     cash = Decimal("0.00")
@@ -43,9 +46,15 @@ def _project_topups(topups: list[ReserveTopUp], inflows: Iterable[PlannedInflow]
         cash -= covered
         if covered < topup.amount:
             remaining.append(ReserveTopUp(deadline=topup.deadline, amount=topup.amount - covered))
+    first_uncovered = remaining[0].deadline if remaining else None
+    before_return = [row for row in remaining if row.deadline < funds_available_on]
     return ReserveFundingProjection(
-        shortfall_before_return=sum((row.amount for row in remaining), Decimal("0.00")),
-        topups_before_return=remaining,
+        shortfall_before_return=sum((row.amount for row in before_return), Decimal("0.00")),
+        topups_before_return=before_return,
+        first_uncovered_deadline=first_uncovered,
+        latest_unavailable_through=(
+            first_uncovered - timedelta(days=1) if first_uncovered and first_uncovered > as_of else None
+        ),
     )
 
 
@@ -63,21 +72,24 @@ def build_reserve_term(
     debts = list(iter_unpaid_periods(balances))
     shortfall_before_return = None
     topups = None
+    projection = None
     if funds_available_on is not None:
         cash_left = retained
         gaps_by_date: dict[date, Decimal] = {}
         for period, debt in debts:
             deadline = period.grace_deadline
-            if deadline >= funds_available_on:
+            if not planned_inflows and deadline >= funds_available_on:
                 break
             covered = min(debt, cash_left)
             cash_left -= covered
             if covered < debt:
                 gaps_by_date[deadline] = gaps_by_date.get(deadline, zero) + (debt - covered)
-        topups = [ReserveTopUp(deadline=day, amount=gap) for day, gap in gaps_by_date.items()]
-        shortfall_before_return = sum(gaps_by_date.values(), zero)
+        all_topups = [ReserveTopUp(deadline=day, amount=gap) for day, gap in gaps_by_date.items()]
+        topups = [row for row in all_topups if row.deadline < funds_available_on]
+        shortfall_before_return = sum((row.amount for row in topups), zero)
+        if planned_inflows:
+            projection = _project_topups(all_topups, planned_inflows, as_of, funds_available_on)
 
-    projection = _project_topups(topups, planned_inflows) if topups is not None and planned_inflows else None
     for period, outstanding in debts:
         if first_uncovered is not None and period.grace_deadline > max(first_uncovered, as_of):
             break
