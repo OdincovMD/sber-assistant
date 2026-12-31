@@ -39,6 +39,8 @@ class RepaymentCalendarTests(unittest.TestCase):
         self.assertEqual(projection.shortfall_before_return, Decimal("7.99"))
         self.assertEqual(projection.first_uncovered_deadline, days[0])
         self.assertIsNone(projection.latest_unavailable_through)
+        self.assertEqual(projection.amount_to_return, Decimal("0.00"))
+        self.assertEqual(projection.additional_cash_needed, Decimal("0.00"))
 
     def test_projected_deadline_checks_payments_beyond_selected_return_date(self):
         today = date(2026, 12, 30)
@@ -62,6 +64,27 @@ class RepaymentCalendarTests(unittest.TestCase):
                 self.assertEqual(projection.latest_unavailable_through, expected_last_day)
                 self.assertEqual(projection.topups_before_return, [])
                 self.assertEqual(projection.shortfall_before_return, Decimal("0.00"))
+
+    def test_projected_amount_respects_withdrawal_terms(self):
+        today = date(2026, 12, 30)
+        deadline = date(2027, 1, 5)
+        balances = [PeriodBalance(1, today, deadline, Decimal("100"), Decimal("0"))]
+        for partial, income, returned, extra, excess in [
+            (True, "90", "10", "0", "0"),
+            (False, "90", "40", "0", "30"),
+            (False, "100", "0", "0", "0"),
+            (True, "20", "40", "40", "0"),
+        ]:
+            with self.subTest(partial=partial, income=income):
+                result = build_reserve_term(
+                    balances, today, Decimal("40"), Decimal("40"), funds_available_on=deadline,
+                    partial_withdrawal_allowed=partial,
+                    planned_inflows=[PlannedInflow(available_on=deadline, amount=Decimal(income))],
+                )
+                projection = result.with_planned_inflows
+                self.assertEqual(projection.amount_to_return, Decimal(returned))
+                self.assertEqual(projection.additional_cash_needed, Decimal(extra))
+                self.assertEqual(projection.excess_withdrawal, Decimal(excess))
 
     def test_return_amount_includes_all_debts_payable_by_the_action_date(self):
         today = date(2026, 12, 25)

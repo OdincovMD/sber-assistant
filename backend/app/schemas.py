@@ -418,6 +418,9 @@ class ReserveTopUp(BaseModel):
 
 
 class ReserveFundingProjection(BaseModel):
+    amount_to_return: Decimal
+    additional_cash_needed: Decimal
+    excess_withdrawal: Decimal
     shortfall_before_return: Decimal
     topups_before_return: list[ReserveTopUp]
     first_uncovered_deadline: date | None

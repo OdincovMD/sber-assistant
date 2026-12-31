@@ -30,13 +30,22 @@ def build_reserve_window(
     )
 
 
+def _withdrawal_amount(gap: Decimal, placement_amount: Decimal, partial_allowed: bool) -> Decimal:
+    if gap and not partial_allowed:
+        return placement_amount
+    return min(gap, placement_amount)
+
+
 def _project_topups(
     topups: list[ReserveTopUp], inflows: Iterable[PlannedInflow],
-    as_of: date, funds_available_on: date,
+    as_of: date, funds_available_on: date, *,
+    placement_amount: Decimal, partial_withdrawal_allowed: bool,
 ) -> ReserveFundingProjection:
-    pending = iter(sorted(inflows, key=lambda flow: flow.available_on))
+    scheduled = sorted(inflows, key=lambda flow: flow.available_on)
+    pending = iter(scheduled)
     upcoming = next(pending, None)
-    cash = Decimal("0.00")
+    zero = Decimal("0.00")
+    cash = zero
     remaining = []
     for topup in topups:
         while upcoming is not None and upcoming.available_on <= topup.deadline:
@@ -48,8 +57,19 @@ def _project_topups(
             remaining.append(ReserveTopUp(deadline=topup.deadline, amount=topup.amount - covered))
     first_uncovered = remaining[0].deadline if remaining else None
     before_return = [row for row in remaining if row.deadline < funds_available_on]
+    gap = zero
+    if first_uncovered is not None:
+        action_day = max(as_of, first_uncovered)
+        # Today's inflows can settle overdue balances even though their original deadlines were missed.
+        due = sum((row.amount for row in topups if row.deadline <= action_day), zero)
+        available = sum((flow.amount for flow in scheduled if flow.available_on <= action_day), zero)
+        gap = max(zero, due - available)
+    amount_to_return = _withdrawal_amount(gap, placement_amount, partial_withdrawal_allowed)
     return ReserveFundingProjection(
-        shortfall_before_return=sum((row.amount for row in before_return), Decimal("0.00")),
+        amount_to_return=amount_to_return,
+        additional_cash_needed=max(zero, gap - amount_to_return),
+        excess_withdrawal=max(zero, amount_to_return - gap),
+        shortfall_before_return=sum((row.amount for row in before_return), zero),
         topups_before_return=before_return,
         first_uncovered_deadline=first_uncovered,
         latest_unavailable_through=(
@@ -88,7 +108,10 @@ def build_reserve_term(
         topups = [row for row in all_topups if row.deadline < funds_available_on]
         shortfall_before_return = sum((row.amount for row in topups), zero)
         if planned_inflows:
-            projection = _project_topups(all_topups, planned_inflows, as_of, funds_available_on)
+            projection = _project_topups(
+                all_topups, planned_inflows, as_of, funds_available_on,
+                placement_amount=placement_amount, partial_withdrawal_allowed=partial_withdrawal_allowed,
+            )
 
     for period, outstanding in debts:
         if first_uncovered is not None and period.grace_deadline > max(first_uncovered, as_of):
@@ -100,7 +123,7 @@ def build_reserve_term(
     if first_uncovered is not None:
         needed_now = first_uncovered <= as_of
         gap = cumulative_due - retained
-        amount_to_return = min(placement_amount, gap) if partial_withdrawal_allowed else placement_amount
+        amount_to_return = _withdrawal_amount(gap, placement_amount, partial_withdrawal_allowed)
         return ReserveTermResponse(
             as_of=as_of, cash_retained=retained,
             status="needed_now" if needed_now else "return_by_date",
