@@ -86,6 +86,34 @@ class RepaymentCalendarTests(unittest.TestCase):
                 self.assertEqual(projection.additional_cash_needed, Decimal(extra))
                 self.assertEqual(projection.excess_withdrawal, Decimal(excess))
 
+    def test_funding_schedule_spends_deposit_once_and_carries_cash_forward(self):
+        today = date(2027, 1, 1)
+        first, maturity, last = (date(2027, 1, day) for day in (5, 10, 15))
+        balances = [
+            PeriodBalance(i, today, deadline, Decimal(amount), Decimal("0"))
+            for i, (deadline, amount) in enumerate([(first, "20"), (maturity, "25"), (last, "10")])
+        ]
+        for partial, expected in [
+            (True, [(first, "15", "0", "25"), (maturity, "25", "0", "0")]),
+            (False, [(first, "40", "0", "0")]),
+        ]:
+            with self.subTest(partial=partial):
+                result = build_reserve_term(
+                    balances, today, Decimal("40"), Decimal("40"),
+                    funds_available_on=maturity, partial_withdrawal_allowed=partial,
+                    planned_inflows=[
+                        PlannedInflow(available_on=first, amount=Decimal("5")),
+                        PlannedInflow(available_on=last, amount=Decimal("2")),
+                    ],
+                )
+                expected_actions = expected + [(last, "0", "8", "0")]
+                self.assertEqual(
+                    [(item.action_date, item.amount_from_deposit, item.additional_cash_needed,
+                      item.deposit_remaining) for item in result.with_planned_inflows.funding_schedule],
+                    [(day, Decimal(amount), Decimal(extra), Decimal(left))
+                     for day, amount, extra, left in expected_actions],
+                )
+
     def test_return_amount_includes_all_debts_payable_by_the_action_date(self):
         today = date(2026, 12, 25)
         balances = [

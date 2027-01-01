@@ -1,12 +1,13 @@
 """Monthly schedule of outstanding credit card repayments."""
 
+from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Iterable, Sequence
 
 from app.schemas import (
-    PlannedInflow, RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveFundingProjection,
-    ReserveTermResponse, ReserveTopUp, ReserveWindowResponse,
+    PlannedInflow, RepaymentCalendarMonth, RepaymentCalendarResponse, ReserveFundingAction,
+    ReserveFundingProjection, ReserveTermResponse, ReserveTopUp, ReserveWindowResponse,
 )
 from app.services.billing_period_state import PeriodBalance, iter_unpaid_periods
 
@@ -34,6 +35,42 @@ def _withdrawal_amount(gap: Decimal, placement_amount: Decimal, partial_allowed:
     if gap and not partial_allowed:
         return placement_amount
     return min(gap, placement_amount)
+
+
+def _build_funding_schedule(
+    topups: list[ReserveTopUp], inflows: Iterable[PlannedInflow],
+    as_of: date, funds_available_on: date, placement_amount: Decimal,
+    partial_withdrawal_allowed: bool,
+) -> list[ReserveFundingAction]:
+    """Schedule disbursements against gaps left by the initial cash reserve."""
+    zero = Decimal("0.00")
+    due_by_date = defaultdict(lambda: zero)
+    income_by_date = defaultdict(lambda: zero)
+    for row in topups:
+        due_by_date[max(as_of, row.deadline)] += row.amount
+    for flow in inflows:
+        income_by_date[max(as_of, flow.available_on)] += flow.amount
+
+    deposit = placement_amount
+    cash = zero
+    actions = []
+    for day in sorted(due_by_date.keys() | income_by_date.keys() | {funds_available_on}):
+        cash += income_by_date[day]
+        due = due_by_date[day]
+        if day == funds_available_on:
+            released = deposit
+        else:
+            released = _withdrawal_amount(max(zero, due - cash), deposit, partial_withdrawal_allowed)
+        deposit -= released
+        cash += released - due
+        extra = max(zero, -cash)
+        if released or extra:
+            actions.append(ReserveFundingAction(
+                action_date=day, amount_from_deposit=released,
+                additional_cash_needed=extra, deposit_remaining=deposit,
+            ))
+        cash += extra
+    return actions
 
 
 def _project_topups(
@@ -71,6 +108,9 @@ def _project_topups(
         excess_withdrawal=max(zero, amount_to_return - gap),
         shortfall_before_return=sum((row.amount for row in before_return), zero),
         topups_before_return=before_return,
+        funding_schedule=_build_funding_schedule(
+            topups, scheduled, as_of, funds_available_on, placement_amount, partial_withdrawal_allowed,
+        ),
         first_uncovered_deadline=first_uncovered,
         latest_unavailable_through=(
             first_uncovered - timedelta(days=1) if first_uncovered and first_uncovered > as_of else None

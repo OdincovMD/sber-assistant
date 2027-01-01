@@ -978,6 +978,12 @@ class WebhookPipelineIntegrationTests(unittest.TestCase):
                     "amount_to_return": "200.00",
                     "additional_cash_needed": "199.99",
                     "excess_withdrawal": "0.00",
+                    "funding_schedule": [{
+                        "action_date": "2027-02-28",
+                        "amount_from_deposit": "200.00",
+                        "additional_cash_needed": "199.99",
+                        "deposit_remaining": "0.00",
+                    }],
                     "shortfall_before_return": "399.99",
                     "topups_before_return": [{"deadline": "2027-02-28", "amount": "399.99"}],
                 })
